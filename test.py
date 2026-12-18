@@ -8,17 +8,26 @@ from gi.repository import GLib
 
 
 class FakeMouse:  # pipe-backed: real event nodes can't be injected into
-    name = "Fake Mouse"
-    path = "/dev/input/fake"
-    def __init__(self): self.fd, self.w = os.pipe(); self.q = []
+    def __init__(self, path, name="Fake Mouse"):
+        self.path, self.name = path, name
+        self.fd, self.w = os.pipe(); self.q = []; self.gone = False
+    def close(self): pass
     def fileno(self): return self.fd
     def capabilities(self): return {e.EV_KEY: [e.BTN_LEFT, e.BTN_MIDDLE, e.BTN_SIDE, e.BTN_EXTRA]}
     def read(self):
-        os.read(self.fd, 64); q, self.q = self.q, []; return q
+        os.read(self.fd, 64)
+        if self.gone: raise OSError(19, "No such device")
+        q, self.q = self.q, []; return q
 
-fake = FakeMouse()
+input_dir = tempfile.mkdtemp()
+fake = FakeMouse(f"{input_dir}/event0")
+plugged = FakeMouse(f"{input_dir}/event9", "Fake Hotplug Mouse")
+devices = {fake.path: fake, plugged.path: plugged}
 evdev.list_devices = lambda: [fake.path]
-evdev.InputDevice = lambda _path: fake
+def open_device(path):
+    if path not in devices: raise PermissionError(13, "Permission denied")
+    return devices[path]
+evdev.InputDevice = open_device
 fcntl.ioctl = lambda *a: 0  # a pipe has no EVIOCSMASK
 calls = []
 popen = subprocess.Popen
@@ -54,8 +63,13 @@ def config(text=None, mouse="fake", delay=0):
 
 def update(caption, cls):
     popen(["busctl", "--user", "call", "org.voxtype.ActiveWindow", "/ActiveWindow", "org.voxtype.ActiveWindow", "Update", "ss", caption, cls])
-def key(code, v):
-    fake.q.append(evdev.InputEvent(0, 0, e.EV_KEY, code, v)); os.write(fake.w, b"x")
+def key(code, v, dev=fake):
+    dev.q.append(evdev.InputEvent(0, 0, e.EV_KEY, code, v)); os.write(dev.w, b"x")
+def plug():
+    open(plugged.path, "w").close()
+    open(f"{input_dir}/mouse9", "w").close()  # non-event nodes are ignored
+def unplug():
+    plugged.gone = True; os.write(plugged.w, b"x")
 def mark(): calls.append("|")
 window_out = []
 def spawn_window():  # the real CLI in its own process, asking the running daemon
@@ -85,6 +99,11 @@ steps = [
     (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,), (mark,),  # ...stop after 400 ms
     (key, e.BTN_EXTRA, 1), (key, e.BTN_EXTRA, 0),
     (key, e.BTN_EXTRA, 1), (mark,),                                 # press during delay: stop first
+    (key, e.BTN_EXTRA, 0), (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,),
+    (config,), (mark,),
+    (plug,), (lambda: None,), (lambda: None,), (lambda: None,),     # hotplugged mouse is picked up
+    (key, e.BTN_SIDE, 1, plugged), (unplug,), (mark,),              # unplugged mid-hold: stop
+    (key, e.BTN_SIDE, 1),
     (os.kill, os.getpid(), signal.SIGTERM),                         # exit mid-hold: cleanup stop
 ]
 for i, (fn, *args) in enumerate(steps):
@@ -92,11 +111,12 @@ for i, (fn, *args) in enumerate(steps):
 
 sys.argv = [sys.argv[1]]
 with open(sys.argv[0]) as f:
-    src = f.read().replace("/usr/share/voxtype-mouse", os.path.dirname(os.path.abspath(sys.argv[0])))
+    src = f.read().replace("/usr/share/voxtype-mouse", os.path.dirname(os.path.abspath(sys.argv[0]))).replace('"/dev/input"', repr(input_dir))
 exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
-        "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop")
+        "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
+        "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
 print("got: ", got); print("want:", want)
 ok = got == want
 

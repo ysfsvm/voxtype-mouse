@@ -20,22 +20,25 @@ import sys
 import time
 import tomllib
 
+os.environ["GIO_USE_VFS"] = "local"  # we only watch /dev/input; don't start gvfs
+
 import dbus
 import dbus.mainloop.glib
 import dbus.service
 import evdev
 from evdev import ecodes
-from gi.repository import GLib, GLibUnix
+from gi.repository import Gio, GLib, GLibUnix
 
 NAME = "voxtype-mouse"
 DATA = "/usr/share/voxtype-mouse"
 USER_CONFIG = os.path.join(GLib.get_user_config_dir(), NAME, "config.toml")
+INPUT_DIR = "/dev/input"
 EVIOCSMASK = 0x40104593  # _IOW('E', 0x93, struct input_mask), linux/input.h
 
 active = ("", "")  # (resourceClass, caption) of the focused window
 session = None  # {"key": (device path, code), "mode": "hold"|"toggle"} while recording
 pending_stop = None  # GLib source id of a delayed `record stop`
-mice = []
+mice = {}  # device path -> InputDevice
 _config_cache = (None, None, None)  # (path, mtime, parsed config)
 
 
@@ -168,9 +171,9 @@ def on_release(dev, code):
             stop_now()
 
 
-def find_mice():
+def find_mice(paths=None):
     """Readable mice, masked so reads return button events only."""
-    for path in evdev.list_devices():
+    for path in evdev.list_devices() if paths is None else paths:
         try:
             dev = evdev.InputDevice(path)
         except OSError:  # not ours to read (keyboards etc.)
@@ -187,11 +190,35 @@ def find_mice():
         yield dev
 
 
+def add_mouse(dev):
+    GLib.io_add_watch(dev.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, on_input, dev)
+    mice[dev.path] = dev
+    print(f"listening to {dev.name} ({dev.path})")
+
+
+def on_device_node(_monitor, file, _other, event):
+    """A node in /dev/input appeared or got its permissions (udev sets the ACL after creation)."""
+    path = file.get_path()
+    if (
+        event in (Gio.FileMonitorEvent.CREATED, Gio.FileMonitorEvent.ATTRIBUTE_CHANGED)
+        and os.path.basename(path).startswith("event")
+        and path not in mice
+    ):
+        for dev in find_mice([path]):
+            add_mouse(dev)
+
+
 def on_input(_fd, _condition, dev):
+    global session
     try:
         events = list(dev.read())
-    except OSError:  # unplugged; exit and let systemd restart us to rescan
-        loop.quit()
+    except OSError:  # unplugged
+        print(f"lost {dev.name} ({dev.path})")
+        mice.pop(dev.path, None)
+        dev.close()
+        if session and session["key"][0] == dev.path:  # don't leave its recording running
+            session = None
+            stop_now()
         return False
     for ev in events:
         if ev.type == ecodes.EV_KEY and ev.value == 1:
@@ -208,14 +235,12 @@ def daemon():
     bus_name = dbus.service.BusName("org.voxtype.ActiveWindow", bus)
     ActiveWindow(bus_name, "/ActiveWindow")
     loop = GLib.MainLoop()
+    monitor = Gio.File.new_for_path(INPUT_DIR).monitor_directory(Gio.FileMonitorFlags.NONE, None)
+    monitor.connect("changed", on_device_node)
     for dev in find_mice():
-        GLib.io_add_watch(dev.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_input, dev)
-        mice.append(dev)
-        print(f"listening to {dev.name} ({dev.path})")
+        add_mouse(dev)
     if not mice:
-        # shortcut: mice plugged in later are only found by a restart (systemd retries
-        # every 5 s while there is none); add udev monitoring if hotplug ever matters.
-        sys.exit("no readable mouse found")
+        print("no readable mouse yet; waiting for one to be plugged in")
     bus.watch_name_owner("org.kde.KWin", load_kwin_script)
     GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
     loop.run()

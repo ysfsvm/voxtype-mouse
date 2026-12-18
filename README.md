@@ -69,5 +69,4 @@ journalctl --user -u voxtype-mouse -f     # which mice are read, errors
 dbus-run-session python3 test.py voxtype-mouse.py
 ```
 
-A mouse plugged in later is picked up when the service restarts
-(`systemctl --user restart voxtype-mouse`).
+Mice plugged in or removed later are picked up without a restart.

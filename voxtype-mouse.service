@@ -1,9 +1,7 @@
 [Unit]
-Description=Mouse side-button push-to-talk for Voxtype
+Description=Mouse buttons as push-to-talk for Voxtype
 After=graphical-session.target voxtype.service
 PartOf=graphical-session.target
-# No mouse plugged in = restart loop; never give up.
-StartLimitIntervalSec=0
 
 [Service]
 ExecStart=/usr/bin/python3 -u /usr/bin/voxtype-mouse

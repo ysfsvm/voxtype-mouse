@@ -1,5 +1,5 @@
 pkgname=voxtype-mouse
-pkgver=1.2.0
+pkgver=1.3.0
 pkgrel=1
 pkgdesc="Mouse buttons as push-to-talk for Voxtype, only in chosen windows (KDE Plasma 6)"
 arch=('any')
