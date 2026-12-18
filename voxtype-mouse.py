@@ -627,7 +627,8 @@ def daemon():
     else:
         kde = True
         compositor = bus.watch_name_owner("org.kde.KWin", load_kwin_script)
-    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    for sig in (signal.SIGTERM, signal.SIGINT):  # Ctrl-C too must stop a recording and unload the script
+        GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, sig, loop.quit)
     loop.run()
     if session or pending_stop is not None:  # don't leave a recording running
         stop_now()
