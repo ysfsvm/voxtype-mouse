@@ -607,11 +607,15 @@ def daemon():
         add_mouse(dev)
     if not mice:
         print("no readable mouse yet; waiting for one to be plugged in")
+    # The variables can outlive their session in the user manager (import-environment),
+    # so only follow a compositor whose socket is there.
+    hyprland = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    sway = os.environ.get("SWAYSOCK", "")
     kde = False
-    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-        compositor = follow_hyprland(os.environ["HYPRLAND_INSTANCE_SIGNATURE"])
-    elif os.environ.get("SWAYSOCK"):
-        compositor = follow_sway(os.environ["SWAYSOCK"])
+    if hyprland and os.path.exists(f"{GLib.get_user_runtime_dir()}/hypr/{hyprland}/.socket2.sock"):
+        compositor = follow_hyprland(hyprland)
+    elif sway and os.path.exists(sway):
+        compositor = follow_sway(sway)
     else:
         kde = True
         compositor = bus.watch_name_owner("org.kde.KWin", load_kwin_script)

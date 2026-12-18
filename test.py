@@ -53,8 +53,8 @@ def fake_run(cmd, **kw):
     return subprocess.CompletedProcess(cmd, 0)
 subprocess.run = fake_run
 
-for var in ("HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK"):  # main run is KDE, wherever we build
-    os.environ.pop(var, None)
+# Main run is KDE wherever we build: leftover variables of a gone session must not matter.
+os.environ.update(HYPRLAND_INSTANCE_SIGNATURE="gone", SWAYSOCK="/nonexistent/sway.sock")
 config_home = tempfile.mkdtemp()
 os.environ["XDG_CONFIG_HOME"] = config_home
 os.makedirs(f"{config_home}/voxtype-mouse")
