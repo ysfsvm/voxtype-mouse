@@ -273,13 +273,13 @@ ok &= "proj : claude — Konsole" in out and "dictation: on" in out
 
 # learn: no user config yet -> copies the shipped one, ignores the left button, adds BTN_TASK
 os.remove(f"{config_home}/voxtype-mouse/config.toml")
-for code in (e.BTN_LEFT, e.BTN_TASK):
+for code in (e.BTN_LEFT, e.BTN_0):  # BTN_0 has an alias, BTN_MISC
     key(code, 1)
 sys.argv = [sys.argv[0], "learn"]
 exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 with open(f"{config_home}/voxtype-mouse/config.toml") as f:
     learned = f.read()
-ok &= learned.rstrip().endswith('[[button]]\nbutton = "BTN_TASK"') and "BTN_SIDE" in learned
+ok &= learned.rstrip().endswith('[[button]]\nbutton = "BTN_0"') and "BTN_SIDE" in learned
 for name in ("hyprland", "sway"):
     child = subprocess.run(["dbus-run-session", "--", sys.executable, __file__, sys.argv[0], name], capture_output=True, text=True)
     print(name, "backend:", "ok" if child.returncode == 0 else "FAILED\n" + child.stdout + child.stderr)

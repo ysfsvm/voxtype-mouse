@@ -704,7 +704,7 @@ def ensure_user_config():
 def add_button(code):
     """Append a [[button]] for this evdev code to the user's config; returns a message."""
     name = ecodes.BTN.get(code) or ecodes.KEY.get(code)
-    name = name[0] if isinstance(name, list) else name  # some codes have aliases
+    name = name[0] if isinstance(name, (list, tuple)) else name  # aliases, e.g. BTN_0 / BTN_MISC
     ensure_user_config()
     cfg = load_config()
     if cfg is None:
