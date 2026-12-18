@@ -3,7 +3,8 @@
 Hold a mouse button → speak → release: dictation with
 [Voxtype](https://voxtype.io). It only triggers in the windows you choose (by
 default Claude Code / OpenCode terminals); everywhere else the buttons keep
-their normal function. Made for KDE Plasma 6 (Wayland).
+their normal function. Works on KDE Plasma 6, Hyprland and Sway (GNOME is not
+supported: finding the active window needs a Shell extension).
 
 ## Install
 
@@ -12,8 +13,12 @@ makepkg -si
 systemctl --user enable --now voxtype-mouse
 ```
 
-Nothing else to set up: mice are found automatically and the service loads
-its KWin script itself. By default the two side buttons (back/forward)
+Nothing else to set up: mice are found automatically and on KDE the service
+loads its KWin script itself. On Hyprland/Sway the service must see the
+compositor's environment variable (`HYPRLAND_INSTANCE_SIGNATURE` /
+`SWAYSOCK`); uwsm does this itself, otherwise run
+`systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK`
+at compositor startup. By default the two side buttons (back/forward)
 dictate.
 
 ## Settings
@@ -76,9 +81,11 @@ kwin.js ──D-Bus──▶ voxtype-mouse ◀──evdev (read-only)── mous
   while no button is down, so no button gets stuck. It needs access to
   `/dev/uinput` (present if KDE Connect or Steam is installed); without it a
   notification appears and the button is not swallowed.
-- **Active window:** Wayland doesn't let other programs ask for it, so on
+- **Active window:** KDE doesn't let other programs ask for it, so on
   startup the service loads `kwin.js` into KWin; the script reports focus and
-  title changes over D-Bus. The script is unloaded when the service stops.
+  title changes over D-Bus and is unloaded when the service stops. On
+  Hyprland it is read from the event socket (`activewindow`), on Sway from
+  i3 IPC (`window` events).
 - **Permissions:** the package installs a udev rule that lets the seat user
   read mouse (not keyboard) event devices.
 

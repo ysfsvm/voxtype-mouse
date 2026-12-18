@@ -1,10 +1,10 @@
 pkgname=voxtype-mouse
-pkgver=1.6.0
+pkgver=1.7.0
 pkgrel=1
-pkgdesc="Mouse buttons as push-to-talk for Voxtype, only in chosen windows (KDE Plasma 6)"
+pkgdesc="Mouse buttons as push-to-talk for Voxtype, only in chosen windows (KDE Plasma 6, Hyprland, Sway)"
 arch=('any')
 license=('MIT')
-depends=('python' 'python-evdev' 'python-dbus' 'python-gobject' 'kwin')
+depends=('python' 'python-evdev' 'python-dbus' 'python-gobject')
 optdepends=('voxtype: the dictation daemon this controls (must provide /usr/bin/voxtype)')
 install=voxtype-mouse.install
 source=(voxtype-mouse.py kwin.js config.toml voxtype-mouse.service 70-voxtype-mouse.rules test.py LICENSE)

@@ -4,16 +4,19 @@
 Mice are listened to passively (no grab), so buttons keep their normal
 function and pointer feel is untouched. In a window matching config.toml,
 a configured button runs `voxtype record start` and, on release (or second
-click in toggle mode), `voxtype record stop`. The focused window is reported
-over D-Bus by kwin.js, which we load into KWin.
+click in toggle mode), `voxtype record stop`. The focused window comes from
+the compositor: on KDE over D-Bus from kwin.js (which we load into KWin), on
+Hyprland and Sway from their IPC sockets.
 """
 import ctypes
 import fcntl
+import json
 import os
 import re
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -50,9 +53,7 @@ _notification_id = 0  # reuse one desktop notification instead of stacking them
 class ActiveWindow(dbus.service.Object):
     @dbus.service.method("org.voxtype.ActiveWindow", in_signature="ss")
     def Update(self, caption, resource_class):
-        global active
-        active = (str(resource_class), str(caption))
-        update_grabs()
+        set_active(resource_class, caption)
 
     @dbus.service.method("org.voxtype.ActiveWindow", out_signature="ss")
     def Get(self):
@@ -64,6 +65,90 @@ class ActiveWindow(dbus.service.Object):
         cfg = load_config()
         if cfg:
             trigger(("shortcut", "toggle"), {"mode": "toggle", "args": []}, cfg)
+
+
+def set_active(cls, caption):
+    global active
+    active = (str(cls), str(caption))
+    update_grabs()
+
+
+def recv_exact(sock, n):
+    data = sock.recv(n, socket.MSG_WAITALL) if n else b""
+    if len(data) < n:
+        raise ConnectionError("compositor closed the IPC socket")
+    return data
+
+
+def follow_hyprland(signature):
+    """Track the focused window from Hyprland's event socket ("activewindow>>class,title")."""
+    base = f"{GLib.get_user_runtime_dir()}/hypr/{signature}"
+    with socket.socket(socket.AF_UNIX) as query:
+        query.connect(f"{base}/.socket.sock")
+        query.sendall(b"j/activewindow")
+        reply = b"".join(iter(lambda: query.recv(65536), b""))
+    current = json.loads(reply or b"{}")
+    set_active(current.get("class", ""), current.get("title", ""))
+    events = socket.socket(socket.AF_UNIX)
+    events.connect(f"{base}/.socket2.sock")
+    pending = bytearray()
+
+    def on_events(_fd, _condition):
+        chunk = events.recv(65536)
+        if not chunk:  # compositor gone: exit, systemd restarts us with the session
+            loop.quit()
+            return False
+        pending.extend(chunk)
+        *lines, rest = pending.split(b"\n")
+        pending[:] = rest
+        for line in lines:
+            name, _, value = line.decode(errors="replace").partition(">>")
+            if name == "activewindow":
+                cls, _, title = value.partition(",")  # titles may contain commas, classes don't
+                set_active(cls, title)
+        return True
+
+    GLib.io_add_watch(events.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, on_events)
+    return events
+
+
+def follow_sway(path):
+    """Track the focused window over Sway's i3-compatible IPC."""
+    def send(msg_type, payload=b""):
+        sock.sendall(b"i3-ipc" + struct.pack("=II", len(payload), msg_type) + payload)
+
+    def receive():
+        size, msg_type = struct.unpack("=II", recv_exact(sock, 14)[6:])
+        return msg_type, json.loads(recv_exact(sock, size))
+
+    def use(node):
+        props = node.get("window_properties") or {}
+        set_active(node.get("app_id") or props.get("class", ""), node.get("name") or "")
+
+    def focused(node):
+        if node.get("focused"):
+            return node
+        return next(filter(None, map(focused, node.get("nodes", []) + node.get("floating_nodes", []))), None)
+
+    sock = socket.socket(socket.AF_UNIX)
+    sock.connect(path)
+    send(4)  # GET_TREE
+    use(focused(receive()[1]) or {})
+    send(2, b'["window"]')  # SUBSCRIBE
+    receive()
+
+    def on_event(_fd, _condition):
+        try:
+            msg_type, event = receive()
+        except (ConnectionError, OSError):  # compositor gone: exit, systemd restarts us
+            loop.quit()
+            return False
+        if msg_type == 0x80000003 and event.get("change") in ("focus", "title") and event["container"].get("focused"):
+            use(event["container"])
+        return True
+
+    GLib.io_add_watch(sock.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, on_event)
+    return sock
 
 
 def kwin_scripting():
@@ -329,17 +414,25 @@ def daemon():
         add_mouse(dev)
     if not mice:
         print("no readable mouse yet; waiting for one to be plugged in")
-    bus.watch_name_owner("org.kde.KWin", load_kwin_script)
+    kde = False
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        compositor = follow_hyprland(os.environ["HYPRLAND_INSTANCE_SIGNATURE"])
+    elif os.environ.get("SWAYSOCK"):
+        compositor = follow_sway(os.environ["SWAYSOCK"])
+    else:
+        kde = True
+        compositor = bus.watch_name_owner("org.kde.KWin", load_kwin_script)
     GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
     loop.run()
     if session or pending_stop is not None:  # don't leave a recording running
         stop_now()
     for v in virtual.values():  # grabs end with the process; the clones go with them
         v.close()
-    try:
-        kwin_scripting().unloadScript(NAME)
-    except dbus.DBusException:  # KWin already gone at logout
-        pass
+    if kde:
+        try:
+            kwin_scripting().unloadScript(NAME)
+        except dbus.DBusException:  # KWin already gone at logout
+            pass
 
 
 def learn():

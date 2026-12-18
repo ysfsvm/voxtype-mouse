@@ -1,7 +1,8 @@
 # Usage: dbus-run-session python3 test.py voxtype-mouse.py
 # Runs the daemon unmodified on a private session bus, with a fake mouse, a
-# scratch config and voxtype calls recorded instead of executed.
-import os, signal, subprocess, sys, tempfile
+# scratch config and voxtype calls recorded instead of executed. The Hyprland
+# and Sway backends run against fake compositor sockets in their own processes.
+import json, os, signal, socket, struct, subprocess, sys, tempfile, threading
 import evdev, fcntl
 from evdev import ecodes as e
 from gi.repository import GLib
@@ -50,6 +51,8 @@ def fake_run(cmd, **kw):
     return subprocess.CompletedProcess(cmd, 0, stdout="0")  # "0" = no voxtype service pid
 subprocess.run = fake_run
 
+for var in ("HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK"):  # main run is KDE, wherever we build
+    os.environ.pop(var, None)
 config_home = tempfile.mkdtemp()
 os.environ["XDG_CONFIG_HOME"] = config_home
 os.makedirs(f"{config_home}/voxtype-mouse")
@@ -107,6 +110,71 @@ def run_toggle():  # the real CLI, as a KDE shortcut would run it
 def spawn_window():  # the real CLI in its own process, asking the running daemon
     window_out.append(popen([sys.executable, sys.argv[0], "window"], stdout=subprocess.PIPE, text=True))
 
+def run_steps(steps):
+    for i, (fn, *args) in enumerate(steps):
+        GLib.timeout_add(300 + i * 100, lambda fn=fn, args=args: fn(*args) and False)
+
+def daemon_source(path):
+    with open(path) as f:
+        return f.read().replace("/usr/share/voxtype-mouse", os.path.dirname(os.path.abspath(path))).replace('"/dev/input"', repr(input_dir))
+
+def serve(path, handler):  # one-connection unix socket server in a thread
+    server = socket.socket(socket.AF_UNIX); server.bind(path); server.listen()
+    threading.Thread(target=lambda: handler(server.accept()[0]), daemon=True).start()
+
+def hyprland():
+    runtime = tempfile.mkdtemp(); os.makedirs(f"{runtime}/hypr/sig")
+    os.environ.update(XDG_RUNTIME_DIR=runtime, HYPRLAND_INSTANCE_SIGNATURE="sig")
+    def query(conn):
+        assert conn.recv(100) == b"j/activewindow"
+        conn.sendall(json.dumps({"class": "org.kde.konsole", "title": "a : claude — Konsole"}).encode()); conn.close()
+    events = []
+    serve(f"{runtime}/hypr/sig/.socket.sock", query)
+    serve(f"{runtime}/hypr/sig/.socket2.sock", events.append)
+    send = lambda data: events[0].sendall(data)
+    return [
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                    # initial window from the query
+        (send, b"workspace>>2\nactivewindow>>firefox,Mozilla Firefox, with, commas\n"),
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                    # firefox: nothing
+        (send, b"activewindow>>org.kde.konsole,b : open"), (send, b"code \xe2\x80\x94 Konsole\n"),  # split line
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),
+        (lambda: events[0].close(),),                                           # compositor gone: daemon exits
+    ]
+
+def sway():
+    runtime = tempfile.mkdtemp(); os.environ["SWAYSOCK"] = f"{runtime}/sway.sock"
+    conns = []
+    def msg(conn, msg_type, payload):
+        data = json.dumps(payload).encode()
+        conn.sendall(b"i3-ipc" + struct.pack("=II", len(data), msg_type) + data)
+    def handle(conn):
+        conns.append(conn)
+        for reply in ({"nodes": [{"nodes": [{"focused": True, "app_id": "org.kde.konsole", "name": "a : claude — Konsole"}]}]},
+                      {"success": True}):
+            header = conn.recv(14, socket.MSG_WAITALL); conn.recv(struct.unpack("=I", header[6:10])[0], socket.MSG_WAITALL)
+            msg(conn, struct.unpack("=I", header[10:])[0], reply)
+    serve(os.environ["SWAYSOCK"], handle)
+    event = lambda change, focused, c: msg(conns[0], 0x80000003, {"change": change, "container": {"focused": focused, **c}})
+    return [
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                    # initial window from GET_TREE
+        (event, "focus", True, {"app_id": None, "name": "Firefox", "window_properties": {"class": "firefox"}}),  # XWayland
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),
+        (event, "focus", True, {"app_id": "org.kde.konsole", "name": "b : opencode — Konsole"}),
+        (event, "title", False, {"app_id": "firefox", "name": "background tab"}),       # unfocused: ignored
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),
+        (lambda: conns[0].close(),),                                            # compositor gone: daemon exits
+    ]
+
+if len(sys.argv) > 2:  # child run: one compositor backend
+    config()
+    run_steps({"hyprland": hyprland, "sway": sway}[sys.argv[2]]())
+    GLib.timeout_add(8000, lambda: os.kill(os.getpid(), signal.SIGTERM) and False)  # safety net
+    sys.argv = [sys.argv[1]]
+    exec(compile(daemon_source(sys.argv[0]), sys.argv[0], "exec"), {"__name__": "__main__"})
+    got, want = " ".join(calls), "start --auto-submit --profile code stop | | start --auto-submit --profile code stop |"
+    print("got: ", got); print("want:", want)
+    sys.exit(got != want)
+
 steps = [
     (serve_notifications,),
     (config,),
@@ -149,12 +217,10 @@ steps = [
     (key, e.BTN_SIDE, 1),
     (os.kill, os.getpid(), signal.SIGTERM),                         # exit mid-hold: cleanup stop
 ]
-for i, (fn, *args) in enumerate(steps):
-    GLib.timeout_add(300 + i * 100, lambda fn=fn, args=args: fn(*args) and False)
+run_steps(steps)
 
 sys.argv = [sys.argv[1]]
-with open(sys.argv[0]) as f:
-    src = f.read().replace("/usr/share/voxtype-mouse", os.path.dirname(os.path.abspath(sys.argv[0]))).replace('"/dev/input"', repr(input_dir))
+src = daemon_source(sys.argv[0])
 exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | start --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
@@ -181,5 +247,9 @@ exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 with open(f"{config_home}/voxtype-mouse/config.toml") as f:
     learned = f.read()
 ok &= learned.rstrip().endswith('[[button]]\nbutton = "BTN_TASK"') and "BTN_SIDE" in learned
+for name in ("hyprland", "sway"):
+    child = subprocess.run(["dbus-run-session", "--", sys.executable, __file__, sys.argv[0], name], capture_output=True, text=True)
+    print(name, "backend:", "ok" if child.returncode == 0 else "FAILED\n" + child.stdout + child.stderr)
+    ok &= child.returncode == 0
 print("all checks:", "ok" if ok else "FAILED")
 sys.exit(not ok)
