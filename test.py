@@ -45,6 +45,7 @@ fcntl.ioctl = lambda *a: 0  # a pipe has no EVIOCSMASK
 calls = []
 popen = subprocess.Popen
 voxtype_broken = [False]
+real_run = subprocess.run  # for the test's own child processes
 def fake_run(cmd, **kw):
     if "record" in cmd: calls.append(" ".join(cmd[cmd.index("record") + 1:]))
     if "record" in cmd and voxtype_broken[0]: raise subprocess.CalledProcessError(1, cmd)
@@ -281,7 +282,7 @@ with open(f"{config_home}/voxtype-mouse/config.toml") as f:
     learned = f.read()
 ok &= learned.rstrip().endswith('[[button]]\nbutton = "BTN_0"') and "BTN_SIDE" in learned
 for name in ("hyprland", "sway"):
-    child = subprocess.run(["dbus-run-session", "--", sys.executable, __file__, sys.argv[0], name], capture_output=True, text=True)
+    child = real_run(["dbus-run-session", "--", sys.executable, __file__, sys.argv[0], name], capture_output=True, text=True)
     print(name, "backend:", "ok" if child.returncode == 0 else "FAILED\n" + child.stdout + child.stderr)
     ok &= child.returncode == 0
 print("all checks:", "ok" if ok else "FAILED")
