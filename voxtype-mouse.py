@@ -40,6 +40,8 @@ session = None  # {"key": (device path, code), "mode": "hold"|"toggle"} while re
 pending_stop = None  # GLib source id of a delayed `record stop`
 mice = {}  # device path -> InputDevice
 _config_cache = (None, None, None)  # (path, mtime, parsed config)
+_config_error = None  # last config error shown, so it is notified once
+_notification_id = 0  # reuse one desktop notification instead of stacking them
 
 
 class ActiveWindow(dbus.service.Object):
@@ -64,6 +66,24 @@ def load_kwin_script(owner):
         kwin.unloadScript(NAME)  # left over from a previous run of ours
         kwin.loadScript(f"{DATA}/kwin.js", NAME, signature="ss")  # overloaded method
         kwin.start()
+
+
+def notify(summary, body):
+    """Log, and show a desktop notification when running as the daemon."""
+    print(f"{summary}: {body}")
+    if "bus" not in globals():  # learn/window print only
+        return
+
+    def remember(nid):
+        global _notification_id
+        _notification_id = nid
+
+    notifications = bus.get_object("org.freedesktop.Notifications", "/org/freedesktop/Notifications")
+    notifications.Notify(
+        NAME, dbus.UInt32(_notification_id), "audio-input-microphone", summary, body, [], {}, -1,
+        dbus_interface="org.freedesktop.Notifications",
+        reply_handler=remember, error_handler=lambda exc: print(f"notification failed: {exc}"),
+    )  # async: never block button handling on the notification server
 
 
 def parse_config(data):
@@ -99,16 +119,19 @@ def parse_config(data):
 
 def load_config():
     """Current config, re-parsed only when the file changes; None if it is invalid."""
-    global _config_cache
+    global _config_cache, _config_error
     path = USER_CONFIG if os.path.exists(USER_CONFIG) else f"{DATA}/config.toml"
     try:
         mtime = os.stat(path).st_mtime_ns
         if _config_cache[:2] != (path, mtime):
             with open(path, "rb") as f:
                 _config_cache = (path, mtime, parse_config(tomllib.load(f)))
+        _config_error = None
         return _config_cache[2]
     except (OSError, KeyError, TypeError, ValueError, re.error) as exc:
-        print(f"{path}: {exc!r}")
+        if repr(exc) != _config_error:
+            _config_error = repr(exc)
+            notify("Config error, dictation is off", f"{path}: {exc!r}")
         _config_cache = (None, None, None)
         return None
 
@@ -123,8 +146,10 @@ def voxtype(action, args=()):
         ).stdout.strip()
         exe = os.readlink(f"/proc/{pid}/exe") if pid not in ("", "0") else "voxtype"
         subprocess.run([exe, "record", action, *args], timeout=3, check=True)
+        return True
     except (OSError, subprocess.SubprocessError) as exc:
-        print(f"voxtype record {action}: {exc}")
+        notify("Voxtype command failed", f"voxtype record {action}: {exc}")
+        return False
 
 
 def stop_now():
@@ -155,8 +180,8 @@ def on_press(dev, code):
     rule = next((r for r in cfg["rules"] if r["class"].search(cls) and r["caption"].search(caption)), None)
     if rule:
         button = cfg["buttons"][code]
-        voxtype("start", button["args"] + rule["args"])
-        session = {"key": key, "mode": button["mode"]}
+        if voxtype("start", button["args"] + rule["args"]):
+            session = {"key": key, "mode": button["mode"]}
 
 
 def on_release(dev, code):

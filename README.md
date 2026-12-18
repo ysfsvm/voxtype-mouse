@@ -35,6 +35,9 @@ press; no restart needed.
 - **Cancel:** pressing another configured button while recording throws the
   recording away.
 
+If the settings file is broken or a voxtype command fails, a desktop
+notification appears (the same settings error is shown once).
+
 ## Commands
 
 ```bash

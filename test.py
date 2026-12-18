@@ -31,8 +31,10 @@ evdev.InputDevice = open_device
 fcntl.ioctl = lambda *a: 0  # a pipe has no EVIOCSMASK
 calls = []
 popen = subprocess.Popen
+voxtype_broken = [False]
 def fake_run(cmd, **kw):
     if "record" in cmd: calls.append(" ".join(cmd[cmd.index("record") + 1:]))
+    if "record" in cmd and voxtype_broken[0]: raise subprocess.CalledProcessError(1, cmd)
     return subprocess.CompletedProcess(cmd, 0, stdout="0")  # "0" = no voxtype service pid
 subprocess.run = fake_run
 
@@ -71,11 +73,22 @@ def plug():
 def unplug():
     plugged.gone = True; os.write(plugged.w, b"x")
 def mark(): calls.append("|")
+notified = []
+def serve_notifications():  # stand-in desktop notification server on the private bus
+    import dbus.service
+    class Server(dbus.service.Object):
+        @dbus.service.method("org.freedesktop.Notifications", in_signature="susssasa{sv}i", out_signature="u")
+        def Notify(self, app, replaces, icon, summary, body, actions, hints, timeout):
+            notified.append(f"{summary} (replaces {int(replaces)})"); return 7
+    bus = dbus.SessionBus()
+    serve_notifications.keep = (dbus.service.BusName("org.freedesktop.Notifications", bus), Server(bus, "/org/freedesktop/Notifications"))
+def broken(flag): voxtype_broken[0] = flag
 window_out = []
 def spawn_window():  # the real CLI in its own process, asking the running daemon
     window_out.append(popen([sys.executable, sys.argv[0], "window"], stdout=subprocess.PIPE, text=True))
 
 steps = [
+    (serve_notifications,),
     (config,),
     (update, "proj : claude — Konsole", "org.kde.konsole"),
     (spawn_window,),
@@ -93,7 +106,8 @@ steps = [
     (config, None, "logitech"),
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # other mouse only: nothing
     (config, "[[button]]\nbutton = 'BTN_NOPE'\n[[rule]]\n"),
-    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # invalid config: nothing
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0),                     # invalid config: nothing,
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # notified once
     (config, None, "fake", 400),
     (key, e.BTN_EXTRA, 1), (key, e.BTN_EXTRA, 0), (mark,),          # delayed: no stop yet...
     (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,), (mark,),  # ...stop after 400 ms
@@ -101,6 +115,7 @@ steps = [
     (key, e.BTN_EXTRA, 1), (mark,),                                 # press during delay: stop first
     (key, e.BTN_EXTRA, 0), (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,),
     (config,), (mark,),
+    (broken, True), (key, e.BTN_SIDE, 1), (broken, False), (key, e.BTN_SIDE, 0), (mark,),  # voxtype fails: notified
     (plug,), (lambda: None,), (lambda: None,), (lambda: None,),     # hotplugged mouse is picked up
     (key, e.BTN_SIDE, 1, plugged), (unplug,), (mark,),              # unplugged mid-hold: stop
     (key, e.BTN_SIDE, 1),
@@ -116,9 +131,12 @@ exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
         "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
+        "start --auto-submit --profile code | "
         "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
 print("got: ", got); print("want:", want)
 ok = got == want
+print("notified:", notified)
+ok &= notified == ["Config error, dictation is off (replaces 0)", "Voxtype command failed (replaces 7)"]
 
 out = window_out[0].communicate(timeout=10)[0]
 print(out.strip())
