@@ -199,7 +199,7 @@ def parse_config(data):
 
     buttons = {}
     for b in data["button"]:
-        code = ecodes.ecodes.get(b["button"])
+        code = ecodes.ecodes.get(b["button"]) if b["button"].startswith(("BTN_", "KEY_")) else None
         if code is None:
             raise ValueError(f"unknown button {b['button']!r}")
         mode = b.get("mode", "hold")
@@ -216,7 +216,7 @@ def parse_config(data):
         for r in data["rule"]
     ]
     delay = data.get("release_delay_ms", 0)
-    if not isinstance(delay, int) or delay < 0:
+    if type(delay) is not int or delay < 0:  # bool is an int too
         raise ValueError(f"release_delay_ms must be a whole number >= 0, got {delay!r}")
     mouse = re.compile(data.get("mouse", ""), re.I)
     show_tray = data.get("tray", True)

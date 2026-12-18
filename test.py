@@ -227,7 +227,7 @@ steps = [
     (menu_click, 4), *wait,                                                  # Edit settings
     (config, None, "logitech"),
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # other mouse only: nothing
-    (config, "[[button]]\nbutton = 'BTN_NOPE'\n[[rule]]\n"),
+    (config, "[[button]]\nbutton = 'REL_X'\n[[rule]]\n"),          # a code, but not a button
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0),                     # invalid config: nothing,
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # notified once
     (config, None, "fake", 400),
