@@ -600,7 +600,10 @@ def daemon():
     global bus, loop, tray
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
-    bus_name = dbus.service.BusName("org.voxtype.ActiveWindow", bus)
+    try:
+        bus_name = dbus.service.BusName("org.voxtype.ActiveWindow", bus, do_not_queue=True)
+    except dbus.exceptions.NameExistsException:
+        sys.exit("voxtype-mouse is already running")
     ActiveWindow(bus_name, "/ActiveWindow")
     loop = GLib.MainLoop()
     if (load_config() or {}).get("tray", True):  # read at startup only

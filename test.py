@@ -120,6 +120,9 @@ class FakeApp:  # "Edit settings" must not open a real editor
 Gio.AppInfo.get_default_for_type = staticmethod(lambda mime, local: FakeApp() if mime == "text/plain" else None)
 wait = [(lambda: None,)] * 3
 def broken(flag): voxtype_broken[0] = flag
+second = []
+def spawn_second():  # a second daemon next to the running one must refuse to start
+    second.append(popen([sys.executable, sys.argv[0]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
 window_out = []
 def run_toggle():  # the real CLI, as a KDE shortcut would run it
     popen([sys.executable, sys.argv[0], "toggle"])
@@ -202,7 +205,7 @@ steps = [
     (serve_notifications,),
     (config,),
     (update, "proj : claude — Konsole", "org.kde.konsole"),
-    (spawn_window,),
+    (spawn_window,), (spawn_second,),
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # hold: button + rule args
     (run_toggle,), *[(lambda: None,)] * 9, (run_toggle,), *[(lambda: None,)] * 9, (mark,),  # shortcut on/off
     (key, e.BTN_LEFT, 1), (key, e.BTN_LEFT, 0), (mark,),            # unconfigured button: nothing
@@ -275,6 +278,12 @@ print("forwarded:", forwarded)
 ok &= forwarded == [(e.BTN_LEFT, 1), (e.BTN_LEFT, 0)] * 2
 ok &= notified == ["Config error, dictation is off (replaces 0)", "Voxtype command failed (replaces 7)"]
 
+try:
+    second_out = second[0].communicate(timeout=10)[0]
+except subprocess.TimeoutExpired:
+    second[0].kill(); second_out = "still running"
+print("second instance:", second_out.strip())
+ok &= second[0].returncode not in (0, None) and "already running" in second_out
 out = window_out[0].communicate(timeout=10)[0]
 print(out.strip())
 ok &= "proj : claude — Konsole" in out and "dictation: on" in out
