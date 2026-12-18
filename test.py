@@ -207,8 +207,8 @@ steps = [
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # non-target window: nothing
     (update, "proj : opencode — Konsole", "org.kde.konsole"),
     (tray_get, "IconName"), (lambda: None,),
-    (key, e.BTN_SIDE, 1), (tray_get, "IconName"), (lambda: None,), (key, e.BTN_SIDE, 0), (mark,),  # recording icon
-    (menu_click, 3), *wait, (tray_get, "IconName"), (lambda: None,),  # Pause
+    (key, e.BTN_SIDE, 1), (tray_get, "Status"), (lambda: None,), (key, e.BTN_SIDE, 0), (mark,),  # recording: stays hidden
+    (menu_click, 3), *wait, (tray_get, "IconName"), (tray_get, "Status"), (lambda: None,),  # Pause: shows itself
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                     # paused: nothing
     (menu_click, 3), *wait,                                                  # Resume
     (menu_click, 4), *wait, (key, e.BTN_TASK, 1), (key, e.BTN_TASK, 0), (mark,),  # Learn: added, not dictated
@@ -259,7 +259,7 @@ print("notified:", notified)
 icons = [p.communicate(timeout=5)[0].strip() for p in tray_reads]
 print("tray:", registered, icons, launched)
 ok &= registered == ["org.voxtype.ActiveWindow"]
-ok &= icons == ['s "audio-input-microphone"', 's "media-record"', 's "microphone-sensitivity-muted"']
+ok &= icons == ['s "audio-input-microphone"', 's "Passive"', 's "microphone-sensitivity-muted"', 's "Active"']
 ok &= launched == [f"{config_home}/voxtype-mouse/config.toml"]
 ok &= learned_config[0].rstrip().endswith('[[button]]\nbutton = "BTN_TASK"')
 print("forwarded:", forwarded)

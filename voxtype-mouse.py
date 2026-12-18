@@ -484,7 +484,9 @@ class TrayMenu(dbus.service.Object):
 class Tray(dbus.service.Object):
     """System tray icon over the StatusNotifierItem protocol (KDE, waybar, ...)."""
 
-    ICONS = {"listening": "audio-input-microphone", "recording": "media-record", "paused": "microphone-sensitivity-muted"}
+    # Voxtype's own tray icon already shows recording, so ours stays in the tray's
+    # hidden section (Passive) and only shows itself when paused, which voxtype can't tell.
+    ICONS = {"listening": "audio-input-microphone", "recording": "audio-input-microphone", "paused": "microphone-sensitivity-muted"}
 
     def __init__(self, bus_name):
         super().__init__(bus_name, "/StatusNotifierItem")
@@ -496,7 +498,7 @@ class Tray(dbus.service.Object):
         icon = self.ICONS[state]
         return {
             "Category": "ApplicationStatus", "Id": NAME, "Title": NAME,
-            "Status": "NeedsAttention" if state == "recording" else "Active",
+            "Status": "Active" if state == "paused" else "Passive",
             "IconName": icon, "AttentionIconName": icon, "OverlayIconName": "",
             "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), NAME, tray_summary()), signature="sa(iiay)ss"),
             "ItemIsMenu": True, "Menu": dbus.ObjectPath("/MenuBar"), "WindowId": dbus.Int32(0),
