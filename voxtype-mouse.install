@@ -2,3 +2,7 @@ post_install() {
     echo ":: Enable for your user:  systemctl --user enable --now voxtype-mouse"
     echo ":: Settings: copy /usr/share/voxtype-mouse/config.toml to ~/.config/voxtype-mouse/ and edit"
 }
+
+post_upgrade() {
+    echo ":: Apply the new version:  systemctl --user restart voxtype-mouse"
+}
