@@ -1,0 +1,21 @@
+# Windows where holding a mouse side button dictates with Voxtype.
+# A rule matches when class_regex (KWin resourceClass) AND caption_regex (window
+# title) both match, case-insensitively. Both keys are required.
+#
+# To customise, copy this file to ~/.config/voxtype-mouse/rules.toml.
+# It is re-read on every button press; no restart needed.
+
+[[rule]]
+class_regex = "konsole|kitty|alacritty|foot|wezterm|ghostty|terminal|xterm|tilix|terminator|yakuake"
+caption_regex = "claude|opencode"
+
+# Everywhere in VS Code:
+# [[rule]]
+# class_regex = "^code$"
+# caption_regex = ""
+
+# Browser tabs titled "Claude" (the page will also navigate back/forward,
+# because the button is not swallowed):
+# [[rule]]
+# class_regex = "^(firefox|chromium|chrome)$"
+# caption_regex = "claude"

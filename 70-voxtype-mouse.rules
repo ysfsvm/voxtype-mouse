@@ -1,0 +1,2 @@
+# Let the logged-in seat user read mouse event devices (mice only, not keyboards).
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"
