@@ -229,6 +229,10 @@ steps = [
     (config, None, "fake", 0, SWALLOW),
     (update, "Mozilla Firefox", "firefox"),                         # swallow rule focused: grab
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0),                     # dictates, not forwarded
+    (key, e.BTN_SIDE, 1),
+    (config, '[[button]]\nbutton = "BTN_EXTRA"\n[[rule]]\nclass_regex = "firefox"\ncaption_regex = ""\nswallow = true\n'),
+    (key, e.BTN_SIDE, 0),                                           # removed mid-press: release still swallowed
+    (config, None, "fake", 0, SWALLOW),
     (key, e.BTN_LEFT, 1), (key, e.BTN_LEFT, 0), (mark,),            # other buttons forwarded
     (key, e.BTN_LEFT, 1), (update, "x : claude — Konsole", "org.kde.konsole"),  # held: wait...
     (key, e.BTN_LEFT, 0), (mark,),                                  # ...release it first, then ungrab
@@ -247,7 +251,7 @@ exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | start --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
         "start --profile code stop | | start --auto-submit --profile code stop | | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
-        "grab start --auto-submit stop | ungrab | start --auto-submit --profile code | "
+        "grab start --auto-submit stop start --auto-submit stop | ungrab | start --auto-submit --profile code | "
         "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
 print("got: ", got); print("want:", want)
 ok = got == want

@@ -44,6 +44,7 @@ pending_stop = None  # GLib source id of a delayed `record stop`
 mice = {}  # device path -> InputDevice
 grabbed = set()  # paths of mice grabbed to swallow buttons (rules with swallow = true)
 virtual = {}  # device path -> UInput clone that forwards a grabbed mouse's other events
+swallowed = set()  # (device path, code) whose press was swallowed: its release is too
 _grab_failed = set()  # paths already notified about, so a failure is shown once
 paused = False  # set from the tray menu: buttons and shortcuts are ignored
 learning = None  # GLib timeout id while the tray waits for a button to learn
@@ -615,24 +616,28 @@ def on_input(_fd, _condition, dev):
         refresh_tray()
         return False
     out = virtual[dev.path] if dev.path in grabbed else None
-    cfg = load_config() if out else None
     for ev in events:
+        key = (dev.path, ev.code)
         if ev.type == ecodes.EV_KEY and ev.value == 1:
+            cfg = load_config()  # before on_press: learning a button may change it
+            if out and cfg and ev.code in cfg["buttons"]:
+                swallowed.add(key)
             on_press(dev, ev.code)
         elif ev.type == ecodes.EV_KEY and ev.value == 0:
             on_release(dev, ev.code)
-        if out and not (ev.type == ecodes.EV_KEY and cfg and ev.code in cfg["buttons"]):
+        if out and key not in swallowed:
             out.write_event(ev)  # everything but the dictation buttons reaches the desktop
+        if ev.type == ecodes.EV_KEY and ev.value == 0:
+            swallowed.discard(key)  # decided at press time, so a config edit can't split the pair
     update_grabs()  # finish a switch that waited for buttons to be released
     refresh_tray()
     return True
 
 
 def daemon():
-    global bus, loop
+    global bus, loop, tray
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
-    global tray
     bus_name = dbus.service.BusName("org.voxtype.ActiveWindow", bus)
     ActiveWindow(bus_name, "/ActiveWindow")
     loop = GLib.MainLoop()
