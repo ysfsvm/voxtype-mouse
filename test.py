@@ -9,15 +9,22 @@ from gi.repository import GLib
 
 class FakeMouse:  # pipe-backed: real event nodes can't be injected into
     def __init__(self, path, name="Fake Mouse"):
-        self.path, self.name = path, name
-        self.fd, self.w = os.pipe(); self.q = []; self.gone = False
+        self.path, self.name, self.phys = path, name, "usb-fake/input0"
+        self.fd, self.w = os.pipe(); self.q = []; self.gone = False; self.held = set()
+        self.info = evdev.DeviceInfo(3, 1, 2, 3)
     def close(self): pass
+    def active_keys(self): return sorted(self.held)
+    def grab(self): calls.append("grab")
+    def ungrab(self): calls.append("ungrab")
     def fileno(self): return self.fd
     def capabilities(self): return {e.EV_KEY: [e.BTN_LEFT, e.BTN_MIDDLE, e.BTN_SIDE, e.BTN_EXTRA]}
     def read(self):
         os.read(self.fd, 64)
         if self.gone: raise OSError(19, "No such device")
-        q, self.q = self.q, []; return q
+        q, self.q = self.q, []
+        for ev in q:
+            (self.held.add if ev.value else self.held.discard)(ev.code)
+        return q
 
 input_dir = tempfile.mkdtemp()
 fake = FakeMouse(f"{input_dir}/event0")
@@ -28,6 +35,11 @@ def open_device(path):
     if path not in devices: raise PermissionError(13, "Permission denied")
     return devices[path]
 evdev.InputDevice = open_device
+forwarded = []
+class FakeUInput:
+    def write_event(self, ev): forwarded.append((ev.code, ev.value))
+    def close(self): pass
+evdev.UInput.from_device = staticmethod(lambda dev, **identity: FakeUInput())
 fcntl.ioctl = lambda *a: 0  # a pipe has no EVIOCSMASK
 calls = []
 popen = subprocess.Popen
@@ -41,6 +53,12 @@ subprocess.run = fake_run
 config_home = tempfile.mkdtemp()
 os.environ["XDG_CONFIG_HOME"] = config_home
 os.makedirs(f"{config_home}/voxtype-mouse")
+SWALLOW = '''
+[[rule]]
+class_regex = "firefox"
+caption_regex = ""
+swallow = true
+'''
 BASE = '''
 mouse = "{mouse}"
 release_delay_ms = {delay}
@@ -57,10 +75,10 @@ class_regex = "konsole"
 caption_regex = "claude|opencode"
 args = ["--profile", "code"]
 '''
-def config(text=None, mouse="fake", delay=0):
+def config(text=None, mouse="fake", delay=0, extra=""):
     path = f"{config_home}/voxtype-mouse/config.toml"
     with open(path, "w") as f:
-        f.write(text if text is not None else BASE.format(mouse=mouse, delay=delay))
+        f.write(text if text is not None else BASE.format(mouse=mouse, delay=delay) + extra)
     os.utime(path, ns=(0, GLib.get_real_time() * 1000))  # distinct mtime even within one tick
 
 def update(caption, cls):
@@ -115,6 +133,13 @@ steps = [
     (key, e.BTN_EXTRA, 1), (mark,),                                 # press during delay: stop first
     (key, e.BTN_EXTRA, 0), (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,),
     (config,), (mark,),
+    (config, None, "fake", 0, SWALLOW),
+    (update, "Mozilla Firefox", "firefox"),                         # swallow rule focused: grab
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0),                     # dictates, not forwarded
+    (key, e.BTN_LEFT, 1), (key, e.BTN_LEFT, 0), (mark,),            # other buttons forwarded
+    (key, e.BTN_LEFT, 1), (update, "x : claude — Konsole", "org.kde.konsole"),  # held: wait...
+    (key, e.BTN_LEFT, 0), (mark,),                                  # ...release it first, then ungrab
+    (config,),
     (broken, True), (key, e.BTN_SIDE, 1), (broken, False), (key, e.BTN_SIDE, 0), (mark,),  # voxtype fails: notified
     (plug,), (lambda: None,), (lambda: None,), (lambda: None,),     # hotplugged mouse is picked up
     (key, e.BTN_SIDE, 1, plugged), (unplug,), (mark,),              # unplugged mid-hold: stop
@@ -131,11 +156,13 @@ exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
         "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
-        "start --auto-submit --profile code | "
+        "grab start --auto-submit stop | ungrab | start --auto-submit --profile code | "
         "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
 print("got: ", got); print("want:", want)
 ok = got == want
 print("notified:", notified)
+print("forwarded:", forwarded)
+ok &= forwarded == [(e.BTN_LEFT, 1), (e.BTN_LEFT, 0)] * 2
 ok &= notified == ["Config error, dictation is off (replaces 0)", "Voxtype command failed (replaces 7)"]
 
 out = window_out[0].communicate(timeout=10)[0]

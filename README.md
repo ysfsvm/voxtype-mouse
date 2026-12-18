@@ -29,6 +29,9 @@ press; no restart needed.
 - **`[[rule]]`:** in which windows: `class_regex` (KWin resourceClass) AND
   `caption_regex` (title) must match; optional `args`
   (e.g. `["--profile", "code"]`).
+- **`swallow = true` (on a rule):** in that window the dictation button never
+  reaches the application (e.g. a browser doesn't go back while you dictate).
+  See "Swallowing the button" below.
 - **`mouse`:** only read mice whose name matches.
 - **`release_delay_ms`:** keep recording this long after the release (if the
   last words get cut off).
@@ -56,9 +59,17 @@ kwin.js ──D-Bus──▶ voxtype-mouse ◀──evdev (read-only)── mous
 - **The mouse is not grabbed.** The service only listens; mouse events always
   go straight to the desktop, so the mouse feels the same. It asks the kernel
   for button events only (`EVIOCSMASK`), so moving the mouse doesn't wake it.
-- **The cost:** the side button is not swallowed, so the target window gets
-  the back/forward click too. Konsole ignores these buttons; if you add a rule
-  for something like a browser, the page goes back while you dictate.
+- **The cost:** by default the button is not swallowed, so the target window
+  gets the click too. Konsole ignores the side buttons, so in a terminal there
+  is no side effect.
+- **Swallowing the button (`swallow = true`):** while such a window is
+  focused the mouse is grabbed; every event except the dictation buttons is
+  passed on through a virtual mouse with the real one's name and
+  vendor/product IDs, so KDE's settings for that mouse (acceleration etc.)
+  still apply. It is released when the focus leaves. The switch only happens
+  while no button is down, so no button gets stuck. It needs access to
+  `/dev/uinput` (present if KDE Connect or Steam is installed); without it a
+  notification appears and the button is not swallowed.
 - **Active window:** Wayland doesn't let other programs ask for it, so on
   startup the service loads `kwin.js` into KWin; the script reports focus and
   title changes over D-Bus. The script is unloaded when the service stops.

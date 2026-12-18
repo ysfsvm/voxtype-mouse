@@ -39,6 +39,9 @@ active = ("", "")  # (resourceClass, caption) of the focused window
 session = None  # {"key": (device path, code), "mode": "hold"|"toggle"} while recording
 pending_stop = None  # GLib source id of a delayed `record stop`
 mice = {}  # device path -> InputDevice
+grabbed = set()  # paths of mice grabbed to swallow buttons (rules with swallow = true)
+virtual = {}  # device path -> UInput clone that forwards a grabbed mouse's other events
+_grab_failed = set()  # paths already notified about, so a failure is shown once
 _config_cache = (None, None, None)  # (path, mtime, parsed config)
 _config_error = None  # last config error shown, so it is notified once
 _notification_id = 0  # reuse one desktop notification instead of stacking them
@@ -49,6 +52,7 @@ class ActiveWindow(dbus.service.Object):
     def Update(self, caption, resource_class):
         global active
         active = (str(resource_class), str(caption))
+        update_grabs()
 
     @dbus.service.method("org.voxtype.ActiveWindow", out_signature="ss")
     def Get(self):
@@ -107,6 +111,7 @@ def parse_config(data):
             "class": re.compile(r["class_regex"], re.I),
             "caption": re.compile(r["caption_regex"], re.I),
             "args": str_list(r.get("args", [])),
+            "swallow": r.get("swallow", False) is True,
         }
         for r in data["rule"]
     ]
@@ -196,6 +201,49 @@ def on_release(dev, code):
             stop_now()
 
 
+def set_mask(dev, everything):
+    """Let this reader see all events (to forward them) or only buttons (to save wakeups)."""
+    codes = ctypes.create_string_buffer(b"\xff" * 8 if everything else b"\0" * 8, 8)
+    for ev_type in (ecodes.EV_REL, ecodes.EV_ABS, ecodes.EV_MSC):
+        mask = struct.pack("IIQ", ev_type, len(codes), ctypes.addressof(codes))
+        fcntl.ioctl(dev.fd, EVIOCSMASK, mask)
+
+
+def update_grabs():
+    """Grab mice while a swallow rule's window is focused, release them otherwise.
+
+    A mouse is only switched while none of its buttons is down, so no press or
+    release is ever split between the real and the virtual device.
+    """
+    cfg = load_config()
+    cls, caption = active
+    want = bool(cfg) and any(
+        r["swallow"] and r["class"].search(cls) and r["caption"].search(caption) for r in cfg["rules"]
+    )
+    for path, dev in list(mice.items()):
+        if (path in grabbed) == want or dev.active_keys():
+            continue  # already right, or a button is down: retried after its release
+        try:
+            if want:
+                if path not in virtual:  # same identity, so KDE applies this mouse's settings
+                    i = dev.info
+                    virtual[path] = evdev.UInput.from_device(
+                        dev, name=dev.name, vendor=i.vendor, product=i.product, version=i.version,
+                        bustype=i.bustype, phys=NAME,  # phys marks it as ours, see find_mice
+                    )
+                dev.grab()
+                set_mask(dev, True)
+                grabbed.add(path)
+            else:
+                dev.ungrab()
+                set_mask(dev, False)
+                grabbed.discard(path)
+        except OSError as exc:
+            if path not in _grab_failed:
+                _grab_failed.add(path)
+                notify("Cannot swallow mouse buttons", f"{dev.name}: {exc}")
+
+
 def find_mice(paths=None):
     """Readable mice, masked so reads return button events only."""
     for path in evdev.list_devices() if paths is None else paths:
@@ -203,15 +251,12 @@ def find_mice(paths=None):
             dev = evdev.InputDevice(path)
         except OSError:  # not ours to read (keyboards etc.)
             continue
-        if ecodes.BTN_LEFT not in dev.capabilities().get(ecodes.EV_KEY, []):
-            dev.close()  # only mice: never read a keyboard's keystrokes
+        if dev.phys == NAME or ecodes.BTN_LEFT not in dev.capabilities().get(ecodes.EV_KEY, []):
+            dev.close()  # only real mice: never our own clones, never a keyboard's keystrokes
             continue
         # Have the kernel drop motion/wheel/scancode events for this reader only,
         # so we wake on button clicks instead of ~1000x/s while the mouse moves.
-        no_codes = ctypes.create_string_buffer(8)
-        for ev_type in (ecodes.EV_REL, ecodes.EV_ABS, ecodes.EV_MSC):
-            mask = struct.pack("IIQ", ev_type, len(no_codes), ctypes.addressof(no_codes))
-            fcntl.ioctl(dev.fd, EVIOCSMASK, mask)
+        set_mask(dev, False)
         yield dev
 
 
@@ -219,6 +264,7 @@ def add_mouse(dev):
     GLib.io_add_watch(dev.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, on_input, dev)
     mice[dev.path] = dev
     print(f"listening to {dev.name} ({dev.path})")
+    update_grabs()
 
 
 def on_device_node(_monitor, file, _other, event):
@@ -240,16 +286,24 @@ def on_input(_fd, _condition, dev):
     except OSError:  # unplugged
         print(f"lost {dev.name} ({dev.path})")
         mice.pop(dev.path, None)
+        grabbed.discard(dev.path)
+        if dev.path in virtual:
+            virtual.pop(dev.path).close()
         dev.close()
         if session and session["key"][0] == dev.path:  # don't leave its recording running
             session = None
             stop_now()
         return False
+    out = virtual[dev.path] if dev.path in grabbed else None
+    cfg = load_config() if out else None
     for ev in events:
         if ev.type == ecodes.EV_KEY and ev.value == 1:
             on_press(dev, ev.code)
         elif ev.type == ecodes.EV_KEY and ev.value == 0:
             on_release(dev, ev.code)
+        if out and not (ev.type == ecodes.EV_KEY and cfg and ev.code in cfg["buttons"]):
+            out.write_event(ev)  # everything but the dictation buttons reaches the desktop
+    update_grabs()  # finish a switch that waited for buttons to be released
     return True
 
 
@@ -271,6 +325,8 @@ def daemon():
     loop.run()
     if session or pending_stop is not None:  # don't leave a recording running
         stop_now()
+    for v in virtual.values():  # grabs end with the process; the clones go with them
+        v.close()
     try:
         kwin_scripting().unloadScript(NAME)
     except dbus.DBusException:  # KWin already gone at logout

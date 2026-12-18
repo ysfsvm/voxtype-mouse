@@ -28,6 +28,10 @@ button = "BTN_EXTRA"
 # resourceClass) AND caption_regex (window title) both match,
 # case-insensitively. `voxtype-mouse window` shows both for the focused window.
 # Optional `args` are added after the button's args.
+# Optional `swallow = true`: in this window the buttons above do not also reach
+# the app (no back/forward while dictating). The mouse is then grabbed while the
+# window is focused and its other events are forwarded through a virtual copy
+# with the same identity. Needs access to /dev/uinput (KDE Connect provides it).
 
 [[rule]]
 class_regex = "konsole|kitty|alacritty|foot|wezterm|ghostty|terminal|xterm|tilix|terminator|yakuake"
@@ -39,8 +43,8 @@ caption_regex = "claude|opencode"
 # caption_regex = ""
 # args = ["--profile", "code"]
 
-# Browser tabs titled "Claude" (the page will also navigate back/forward,
-# because the button is not swallowed):
+# Browser tabs titled "Claude", without the page navigating back/forward:
 # [[rule]]
 # class_regex = "^(firefox|chromium|chrome)$"
 # caption_regex = "claude"
+# swallow = true
