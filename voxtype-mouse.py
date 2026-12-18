@@ -350,9 +350,12 @@ def refresh_tray():
 
 
 def menu_clicked(item):
-    global paused
+    global paused, session
     if item == 3:
         paused = not paused
+        if paused and (session or pending_stop is not None):  # presses are ignored now, so nothing would stop it
+            session = None
+            stop_now()
         update_grabs()  # paused: release swallow grabs
     elif item == 4:
         ensure_user_config()

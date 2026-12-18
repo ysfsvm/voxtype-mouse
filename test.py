@@ -210,7 +210,8 @@ steps = [
     (update, "proj : opencode — Konsole", "org.kde.konsole"),
     (tray_get, "IconName"), (lambda: None,),
     (key, e.BTN_SIDE, 1), (tray_get, "Status"), (lambda: None,), (key, e.BTN_SIDE, 0), (mark,),  # recording: stays hidden
-    (menu_click, 3), *wait, (tray_get, "IconName"), (tray_get, "Status"), (lambda: None,),  # Pause: shows itself
+    (key, e.BTN_MIDDLE, 1), (key, e.BTN_MIDDLE, 0),                 # toggle recording running...
+    (menu_click, 3), *wait, (tray_get, "IconName"), (tray_get, "Status"), (lambda: None,),  # ...Pause stops it, shows icon
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                     # paused: nothing
     (menu_click, 3), *wait,                                                  # Resume
     (menu_click, 4), *wait,                                                  # Edit settings
@@ -252,7 +253,7 @@ src = daemon_source(sys.argv[0])
 exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | start --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
-        "start --profile code stop | | start --auto-submit --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
+        "start --profile code stop | | start --auto-submit --profile code stop | start --profile code stop | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
         "| grab start --auto-submit stop start --auto-submit stop | ungrab | start --auto-submit --profile code | "
         "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
 print("got: ", got); print("want:", want)
