@@ -47,7 +47,6 @@ virtual = {}  # device path -> UInput clone that forwards a grabbed mouse's othe
 swallowed = set()  # (device path, code) whose press was swallowed: its release is too
 _grab_failed = set()  # paths already notified about, so a failure is shown once
 paused = False  # set from the tray menu: buttons and shortcuts are ignored
-learning = None  # GLib timeout id while the tray waits for a button to learn
 tray = None  # the tray icon, when enabled
 _config_cache = (None, None, None)  # (path, mtime, parsed config)
 _config_error = None  # last config error shown, so it is notified once
@@ -69,7 +68,6 @@ class ActiveWindow(dbus.service.Object):
         cfg = load_config()
         if cfg and not paused:
             trigger(("shortcut", "toggle"), {"mode": "toggle", "args": []}, cfg)
-        refresh_tray()
 
 
 def set_active(cls, caption):
@@ -258,20 +256,10 @@ def stop_now():
         GLib.source_remove(pending_stop)
         pending_stop = None
     voxtype("stop")
-    refresh_tray()
     return False  # also used as a one-shot GLib timeout callback
 
 
 def on_press(dev, code):
-    global learning
-    if learning is not None and code not in (ecodes.BTN_LEFT, ecodes.BTN_RIGHT):
-        GLib.source_remove(learning)
-        learning = None
-        try:
-            notify("Learn a button", add_button(code))
-        except ValueError as exc:
-            notify("Learn a button", str(exc))
-        return
     cfg = load_config()
     if cfg and not paused and code in cfg["buttons"] and cfg["mouse"].search(dev.name):
         trigger((dev.path, code), cfg["buttons"][code], cfg)
@@ -352,17 +340,8 @@ def update_grabs():
                 notify("Cannot swallow mouse buttons", f"{dev.name}: {exc}")
 
 
-def tray_state():
-    if paused:
-        return "paused"
-    return "recording" if session or pending_stop is not None else "listening"
-
-
 def tray_summary():
-    state = tray_state()
-    if state == "listening":
-        return f"Listening to {len(mice)} " + ("mouse" if len(mice) == 1 else "mice")
-    return state.capitalize()
+    return "Paused" if paused else f"Listening to {len(mice)} " + ("mouse" if len(mice) == 1 else "mice")
 
 
 def refresh_tray():
@@ -371,23 +350,11 @@ def refresh_tray():
 
 
 def menu_clicked(item):
-    global paused, learning
+    global paused
     if item == 3:
         paused = not paused
         update_grabs()  # paused: release swallow grabs
     elif item == 4:
-        if learning is not None:
-            GLib.source_remove(learning)
-
-        def give_up():
-            global learning
-            learning = None
-            notify("Learn a button", "No button pressed")
-            return False
-
-        learning = GLib.timeout_add_seconds(15, give_up)
-        notify("Learn a button", "Press the mouse button to use for dictation (not left/right) within 15 s")
-    elif item == 5:
         ensure_user_config()
         app = Gio.AppInfo.get_default_for_type("application/toml", False) or Gio.AppInfo.get_default_for_type(
             "text/plain", False
@@ -412,8 +379,7 @@ class TrayMenu(dbus.service.Object):
             (1, {"label": tray_summary(), "enabled": False}),
             (2, {"type": "separator"}),
             (3, {"label": "Resume" if paused else "Pause"}),
-            (4, {"label": "Learn a button…"}),
-            (5, {"label": "Edit settings"}),
+            (4, {"label": "Edit settings"}),
         ]
 
     @staticmethod
@@ -480,32 +446,27 @@ class TrayMenu(dbus.service.Object):
 class Tray(dbus.service.Object):
     """System tray icon over the StatusNotifierItem protocol (KDE, waybar, ...)."""
 
-    # Voxtype's own tray icon already shows recording, so ours stays in the tray's
-    # hidden section (Passive) and only shows itself when paused, which voxtype can't tell.
-    ICONS = {"listening": "audio-input-microphone", "recording": "audio-input-microphone", "paused": "microphone-sensitivity-muted"}
-
     def __init__(self, bus_name):
         super().__init__(bus_name, "/StatusNotifierItem")
         self.menu = TrayMenu(bus_name)
         self.shown = None
 
     def props(self):
-        state = tray_state()
-        icon = self.ICONS[state]
+        # Voxtype's own icon shows recording, so ours stays in the tray's hidden
+        # section (Passive) and only shows itself when paused.
         return {
             "Category": "ApplicationStatus", "Id": NAME, "Title": NAME,
-            "Status": "Active" if state == "paused" else "Passive",
-            "IconName": icon, "AttentionIconName": icon, "OverlayIconName": "",
+            "Status": "Active" if paused else "Passive",
+            "IconName": "microphone-sensitivity-muted" if paused else "audio-input-microphone",
             "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), NAME, tray_summary()), signature="sa(iiay)ss"),
-            "ItemIsMenu": True, "Menu": dbus.ObjectPath("/MenuBar"), "WindowId": dbus.Int32(0),
+            "ItemIsMenu": True, "Menu": dbus.ObjectPath("/MenuBar"),
         }
 
     def refresh(self):
-        shown = (tray_state(), len(mice))
+        shown = (paused, len(mice))
         if shown != self.shown:
             self.shown = shown
             self.NewIcon()
-            self.NewAttentionIcon()
             self.NewToolTip()
             self.NewStatus(self.props()["Status"])
             self.menu.changed()
@@ -536,10 +497,6 @@ class Tray(dbus.service.Object):
 
     @dbus.service.signal("org.kde.StatusNotifierItem")
     def NewIcon(self):
-        pass
-
-    @dbus.service.signal("org.kde.StatusNotifierItem")
-    def NewAttentionIcon(self):
         pass
 
     @dbus.service.signal("org.kde.StatusNotifierItem")
@@ -617,7 +574,7 @@ def on_input(_fd, _condition, dev):
     for ev in events:
         key = (dev.path, ev.code)
         if ev.type == ecodes.EV_KEY and ev.value == 1:
-            cfg = load_config()  # before on_press: learning a button may change it
+            cfg = load_config()
             if out and cfg and ev.code in cfg["buttons"]:
                 swallowed.add(key)
             on_press(dev, ev.code)
@@ -628,7 +585,6 @@ def on_input(_fd, _condition, dev):
         if ev.type == ecodes.EV_KEY and ev.value == 0:
             swallowed.discard(key)  # decided at press time, so a config edit can't split the pair
     update_grabs()  # finish a switch that waited for buttons to be released
-    refresh_tray()
     return True
 
 

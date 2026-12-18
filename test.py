@@ -109,7 +109,7 @@ def serve_notifications():  # stand-in desktop notification server on the privat
     bus = dbus.SessionBus()
     serve_notifications.keep = (dbus.service.BusName("org.freedesktop.Notifications", bus), Server(bus, "/org/freedesktop/Notifications"),
                                 dbus.service.BusName("org.kde.StatusNotifierWatcher", bus), Watcher(bus, "/StatusNotifierWatcher"))
-registered, tray_reads, launched, learned_config = [], [], [], []
+registered, tray_reads, launched = [], [], []
 def tray_get(prop):  # what the panel would read
     tray_reads.append(popen(["busctl", "--user", "get-property", "org.voxtype.ActiveWindow", "/StatusNotifierItem",
                              "org.kde.StatusNotifierItem", prop], stdout=subprocess.PIPE, text=True))
@@ -213,9 +213,7 @@ steps = [
     (menu_click, 3), *wait, (tray_get, "IconName"), (tray_get, "Status"), (lambda: None,),  # Pause: shows itself
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                     # paused: nothing
     (menu_click, 3), *wait,                                                  # Resume
-    (menu_click, 4), *wait, (key, e.BTN_TASK, 1), (key, e.BTN_TASK, 0), (mark,),  # Learn: added, not dictated
-    (lambda: learned_config.append(open(f"{config_home}/voxtype-mouse/config.toml").read()),),
-    (menu_click, 5), *wait,                                                  # Edit settings
+    (menu_click, 4), *wait,                                                  # Edit settings
     (config, None, "logitech"),
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # other mouse only: nothing
     (config, "[[button]]\nbutton = 'BTN_NOPE'\n[[rule]]\n"),
@@ -254,7 +252,7 @@ src = daemon_source(sys.argv[0])
 exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | start --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
-        "start --profile code stop | | start --auto-submit --profile code stop | | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
+        "start --profile code stop | | start --auto-submit --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
         "| grab start --auto-submit stop start --auto-submit stop | ungrab | start --auto-submit --profile code | "
         "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
 print("got: ", got); print("want:", want)
@@ -265,11 +263,9 @@ print("tray:", registered, icons, launched)
 ok &= registered == ["org.voxtype.ActiveWindow"]
 ok &= icons == ['s "audio-input-microphone"', 's "Passive"', 's "microphone-sensitivity-muted"', 's "Active"']
 ok &= launched == [f"{config_home}/voxtype-mouse/config.toml"]
-ok &= learned_config[0].rstrip().endswith('[[button]]\nbutton = "BTN_TASK"')
 print("forwarded:", forwarded)
 ok &= forwarded == [(e.BTN_LEFT, 1), (e.BTN_LEFT, 0)] * 2
-ok &= notified == ["Learn a button (replaces 0)", "Learn a button (replaces 7)",
-                   "Config error, dictation is off (replaces 7)", "Voxtype command failed (replaces 7)"]
+ok &= notified == ["Config error, dictation is off (replaces 0)", "Voxtype command failed (replaces 7)"]
 
 out = window_out[0].communicate(timeout=10)[0]
 print(out.strip())

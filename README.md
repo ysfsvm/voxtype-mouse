@@ -50,10 +50,8 @@ notification appears (the same settings error is shown once).
 
 The icon stays in the tray's hidden section (voxtype's own icon shows
 recording); it only shows up in the panel while paused. From its menu:
-pause/resume (middle click does it too), **learn a button** (click, then
-press the mouse button; it is added to the settings and a notification
-appears) and **edit settings**. If you don't want it, set `tray = false` and
-restart the service.
+pause/resume (middle click does it too) and **edit settings**. If you don't
+want it, set `tray = false` and restart the service.
 
 ## Commands
 
