@@ -58,6 +58,13 @@ class ActiveWindow(dbus.service.Object):
     def Get(self):
         return active
 
+    @dbus.service.method("org.voxtype.ActiveWindow")
+    def Toggle(self):
+        """`voxtype-mouse toggle`, e.g. bound to a KDE keyboard shortcut."""
+        cfg = load_config()
+        if cfg:
+            trigger(("shortcut", "toggle"), {"mode": "toggle", "args": []}, cfg)
+
 
 def kwin_scripting():
     return dbus.Interface(bus.get_object("org.kde.KWin", "/Scripting"), "org.kde.kwin.Scripting")
@@ -167,13 +174,16 @@ def stop_now():
 
 
 def on_press(dev, code):
-    global session
     cfg = load_config()
-    if not cfg or code not in cfg["buttons"] or not cfg["mouse"].search(dev.name):
-        return
+    if cfg and code in cfg["buttons"] and cfg["mouse"].search(dev.name):
+        trigger((dev.path, code), cfg["buttons"][code], cfg)
+
+
+def trigger(key, button, cfg):
+    """A dictation trigger was pressed: start, stop (toggle) or cancel."""
+    global session
     if pending_stop is not None:  # finish the previous dictation before anything else
         stop_now()
-    key = (dev.path, code)
     if session:
         if key == session["key"]:  # toggle mode: second click
             stop_now()
@@ -184,7 +194,6 @@ def on_press(dev, code):
     cls, caption = active
     rule = next((r for r in cfg["rules"] if r["class"].search(cls) and r["caption"].search(caption)), None)
     if rule:
-        button = cfg["buttons"][code]
         if voxtype("start", button["args"] + rule["args"]):
             session = {"key": key, "mode": button["mode"]}
 
@@ -371,6 +380,15 @@ def learn():
     print(f"added to {USER_CONFIG}")
 
 
+def toggle():
+    """Start or stop dictation in the focused window, if a rule matches it."""
+    try:
+        proxy = dbus.SessionBus().get_object("org.voxtype.ActiveWindow", "/ActiveWindow")
+        proxy.Toggle(dbus_interface="org.voxtype.ActiveWindow")
+    except dbus.DBusException as exc:
+        sys.exit(f"voxtype-mouse is not running ({exc.get_dbus_name()}): systemctl --user start voxtype-mouse")
+
+
 def window():
     """Show the focused window's class and caption, and whether a rule matches."""
     if sys.stdout.isatty():
@@ -388,9 +406,9 @@ def window():
     print("dictation: " + ("on" if match else "off") + " in this window")
 
 
-COMMANDS = {"": daemon, "learn": learn, "window": window}
+COMMANDS = {"": daemon, "learn": learn, "window": window, "toggle": toggle}
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command not in COMMANDS or len(sys.argv) > 2:
-        sys.exit("usage: voxtype-mouse [learn | window]")
+        sys.exit("usage: voxtype-mouse [learn | window | toggle]")
     COMMANDS[command]()

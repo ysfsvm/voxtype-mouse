@@ -46,7 +46,13 @@ notification appears (the same settings error is shown once).
 ```bash
 voxtype-mouse learn    # press a button; it is added to the settings as [[button]]
 voxtype-mouse window   # switch to a window within 3 s; class/title and whether it dictates
+voxtype-mouse toggle   # start/stop dictation in the focused window (if a rule matches)
 ```
+
+**Keyboard shortcut:** System Settings → Keyboard → Shortcuts → Add New →
+Command or Script → `voxtype-mouse toggle`, then assign a key. Press once to
+start, again to stop; it only works in the windows of your rules.
+voxtype-mouse doesn't read the keyboard, KDE runs the shortcut.
 
 ## How it works
 

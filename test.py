@@ -102,6 +102,8 @@ def serve_notifications():  # stand-in desktop notification server on the privat
     serve_notifications.keep = (dbus.service.BusName("org.freedesktop.Notifications", bus), Server(bus, "/org/freedesktop/Notifications"))
 def broken(flag): voxtype_broken[0] = flag
 window_out = []
+def run_toggle():  # the real CLI, as a KDE shortcut would run it
+    popen([sys.executable, sys.argv[0], "toggle"])
 def spawn_window():  # the real CLI in its own process, asking the running daemon
     window_out.append(popen([sys.executable, sys.argv[0], "window"], stdout=subprocess.PIPE, text=True))
 
@@ -111,6 +113,7 @@ steps = [
     (update, "proj : claude — Konsole", "org.kde.konsole"),
     (spawn_window,),
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # hold: button + rule args
+    (run_toggle,), *[(lambda: None,)] * 9, (run_toggle,), *[(lambda: None,)] * 9, (mark,),  # shortcut on/off
     (key, e.BTN_LEFT, 1), (key, e.BTN_LEFT, 0), (mark,),            # unconfigured button: nothing
     (key, e.BTN_MIDDLE, 1), (key, e.BTN_MIDDLE, 0),                 # toggle: release does nothing
     (key, e.BTN_MIDDLE, 1), (key, e.BTN_MIDDLE, 0), (mark,),        # second click stops
@@ -154,7 +157,7 @@ with open(sys.argv[0]) as f:
     src = f.read().replace("/usr/share/voxtype-mouse", os.path.dirname(os.path.abspath(sys.argv[0]))).replace('"/dev/input"', repr(input_dir))
 exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
-want = ("start --auto-submit --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
+want = ("start --auto-submit --profile code stop | start --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
         "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
         "grab start --auto-submit stop | ungrab | start --auto-submit --profile code | "
         "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
