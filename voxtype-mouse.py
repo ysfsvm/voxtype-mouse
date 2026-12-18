@@ -328,10 +328,11 @@ def update_grabs():
         r["swallow"] and r["class"].search(cls) and r["caption"].search(caption) for r in cfg["rules"]
     )
     for path, dev in list(mice.items()):
-        if (path in grabbed) == want or dev.active_keys():
+        want_this = want and bool(cfg["mouse"].search(dev.name))  # never grab a mouse that doesn't dictate
+        if (path in grabbed) == want_this or dev.active_keys():
             continue  # already right, or a button is down: retried after its release
         try:
-            if want:
+            if want_this:
                 if path not in virtual:  # same identity, so KDE applies this mouse's settings
                     i = dev.info
                     virtual[path] = evdev.UInput.from_device(
@@ -622,7 +623,7 @@ def on_input(_fd, _condition, dev):
             on_press(dev, ev.code)
         elif ev.type == ecodes.EV_KEY and ev.value == 0:
             on_release(dev, ev.code)
-        if out and key not in swallowed:
+        if out and not (ev.type == ecodes.EV_KEY and key in swallowed):
             out.write_event(ev)  # everything but the dictation buttons reaches the desktop
         if ev.type == ecodes.EV_KEY and ev.value == 0:
             swallowed.discard(key)  # decided at press time, so a config edit can't split the pair
