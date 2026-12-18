@@ -35,6 +35,13 @@ press; no restart needed.
 - **Cancel:** pressing another configured button while recording throws the
   recording away.
 
+## Commands
+
+```bash
+voxtype-mouse learn    # press a button; it is added to the settings as [[button]]
+voxtype-mouse window   # switch to a window within 3 s; class/title and whether it dictates
+```
+
 ## How it works
 
 ```

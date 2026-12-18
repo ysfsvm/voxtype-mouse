@@ -11,6 +11,7 @@ class FakeMouse:  # pipe-backed: real event nodes can't be injected into
     name = "Fake Mouse"
     path = "/dev/input/fake"
     def __init__(self): self.fd, self.w = os.pipe(); self.q = []
+    def fileno(self): return self.fd
     def capabilities(self): return {e.EV_KEY: [e.BTN_LEFT, e.BTN_MIDDLE, e.BTN_SIDE, e.BTN_EXTRA]}
     def read(self):
         os.read(self.fd, 64); q, self.q = self.q, []; return q
@@ -56,10 +57,14 @@ def update(caption, cls):
 def key(code, v):
     fake.q.append(evdev.InputEvent(0, 0, e.EV_KEY, code, v)); os.write(fake.w, b"x")
 def mark(): calls.append("|")
+window_out = []
+def spawn_window():  # the real CLI in its own process, asking the running daemon
+    window_out.append(popen([sys.executable, sys.argv[0], "window"], stdout=subprocess.PIPE, text=True))
 
 steps = [
     (config,),
     (update, "proj : claude — Konsole", "org.kde.konsole"),
+    (spawn_window,),
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # hold: button + rule args
     (key, e.BTN_LEFT, 1), (key, e.BTN_LEFT, 0), (mark,),            # unconfigured button: nothing
     (key, e.BTN_MIDDLE, 1), (key, e.BTN_MIDDLE, 0),                 # toggle: release does nothing
@@ -93,4 +98,20 @@ got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
         "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop")
 print("got: ", got); print("want:", want)
-sys.exit(got != want)
+ok = got == want
+
+out = window_out[0].communicate(timeout=10)[0]
+print(out.strip())
+ok &= "proj : claude — Konsole" in out and "dictation: on" in out
+
+# learn: no user config yet -> copies the shipped one, ignores the left button, adds BTN_TASK
+os.remove(f"{config_home}/voxtype-mouse/config.toml")
+for code in (e.BTN_LEFT, e.BTN_TASK):
+    key(code, 1)
+sys.argv = [sys.argv[0], "learn"]
+exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
+with open(f"{config_home}/voxtype-mouse/config.toml") as f:
+    learned = f.read()
+ok &= learned.rstrip().endswith('[[button]]\nbutton = "BTN_TASK"') and "BTN_SIDE" in learned
+print("all checks:", "ok" if ok else "FAILED")
+sys.exit(not ok)

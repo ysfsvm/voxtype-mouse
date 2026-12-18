@@ -11,10 +11,13 @@ import ctypes
 import fcntl
 import os
 import re
+import select
+import shutil
 import signal
 import struct
 import subprocess
 import sys
+import time
 import tomllib
 
 import dbus
@@ -41,6 +44,10 @@ class ActiveWindow(dbus.service.Object):
     def Update(self, caption, resource_class):
         global active
         active = (str(resource_class), str(caption))
+
+    @dbus.service.method("org.voxtype.ActiveWindow", out_signature="ss")
+    def Get(self):
+        return active
 
 
 def kwin_scripting():
@@ -161,7 +168,8 @@ def on_release(dev, code):
             stop_now()
 
 
-def open_mice():
+def find_mice():
+    """Readable mice, masked so reads return button events only."""
     for path in evdev.list_devices():
         try:
             dev = evdev.InputDevice(path)
@@ -176,9 +184,7 @@ def open_mice():
         for ev_type in (ecodes.EV_REL, ecodes.EV_ABS, ecodes.EV_MSC):
             mask = struct.pack("IIQ", ev_type, len(no_codes), ctypes.addressof(no_codes))
             fcntl.ioctl(dev.fd, EVIOCSMASK, mask)
-        GLib.io_add_watch(dev.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_input, dev)
-        mice.append(dev)
-        print(f"listening to {dev.name} ({dev.path})")
+        yield dev
 
 
 def on_input(_fd, _condition, dev):
@@ -195,22 +201,90 @@ def on_input(_fd, _condition, dev):
     return True
 
 
-dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
-bus = dbus.SessionBus()
-bus_name = dbus.service.BusName("org.voxtype.ActiveWindow", bus)
-window = ActiveWindow(bus_name, "/ActiveWindow")
-loop = GLib.MainLoop()
-open_mice()
-if not mice:
-    # shortcut: mice plugged in later are only found by a restart (systemd retries
-    # every 5 s while there is none); add udev monitoring if hotplug ever matters.
-    sys.exit("no readable mouse found")
-bus.watch_name_owner("org.kde.KWin", load_kwin_script)
-GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
-loop.run()
-if session or pending_stop is not None:  # don't leave a recording running
-    stop_now()
-try:
-    kwin_scripting().unloadScript(NAME)
-except dbus.DBusException:  # KWin already gone at logout
-    pass
+def daemon():
+    global bus, loop
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SessionBus()
+    bus_name = dbus.service.BusName("org.voxtype.ActiveWindow", bus)
+    ActiveWindow(bus_name, "/ActiveWindow")
+    loop = GLib.MainLoop()
+    for dev in find_mice():
+        GLib.io_add_watch(dev.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_input, dev)
+        mice.append(dev)
+        print(f"listening to {dev.name} ({dev.path})")
+    if not mice:
+        # shortcut: mice plugged in later are only found by a restart (systemd retries
+        # every 5 s while there is none); add udev monitoring if hotplug ever matters.
+        sys.exit("no readable mouse found")
+    bus.watch_name_owner("org.kde.KWin", load_kwin_script)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    loop.run()
+    if session or pending_stop is not None:  # don't leave a recording running
+        stop_now()
+    try:
+        kwin_scripting().unloadScript(NAME)
+    except dbus.DBusException:  # KWin already gone at logout
+        pass
+
+
+def learn():
+    """Wait for a mouse button press and add it to the user's config.toml."""
+    devs = list(find_mice())
+    if not devs:
+        sys.exit("no readable mouse found")
+    print("Press the mouse button to use for dictation (not left/right), within 15 s...")
+    code = None
+    while code is None:
+        ready, _, _ = select.select(devs, [], [], 15)
+        if not ready:
+            sys.exit("no button pressed")
+        for dev in ready:
+            for ev in dev.read():
+                if ev.type == ecodes.EV_KEY and ev.value == 1 and ev.code not in (ecodes.BTN_LEFT, ecodes.BTN_RIGHT):
+                    code, mouse = ev.code, dev.name
+    name = ecodes.BTN.get(code) or ecodes.KEY.get(code)
+    name = name[0] if isinstance(name, list) else name  # some codes have aliases
+    print(f"{name} on {mouse}")
+    if not os.path.exists(USER_CONFIG):
+        os.makedirs(os.path.dirname(USER_CONFIG), exist_ok=True)
+        shutil.copyfile(f"{DATA}/config.toml", USER_CONFIG)
+    cfg = load_config()
+    if cfg is None:
+        sys.exit(f"fix {USER_CONFIG} first")
+    if code in cfg["buttons"]:
+        print(f"already in {USER_CONFIG}")
+        return
+    with open(USER_CONFIG, "rb") as f:
+        before = f.read()
+    with open(USER_CONFIG, "ab") as f:
+        f.write(f'\n[[button]]\nbutton = "{name}"\n'.encode())
+    if load_config() is None:  # never leave a broken config behind
+        with open(USER_CONFIG, "wb") as f:
+            f.write(before)
+        sys.exit("could not add the button; config restored")
+    print(f"added to {USER_CONFIG}")
+
+
+def window():
+    """Show the focused window's class and caption, and whether a rule matches."""
+    if sys.stdout.isatty():
+        print("Switch to the window within 3 s...")
+        time.sleep(3)
+    try:
+        proxy = dbus.SessionBus().get_object("org.voxtype.ActiveWindow", "/ActiveWindow")
+        cls, caption = proxy.Get(dbus_interface="org.voxtype.ActiveWindow")
+    except dbus.DBusException:
+        sys.exit("voxtype-mouse is not running: systemctl --user start voxtype-mouse")
+    cfg = load_config()
+    match = cfg and any(r["class"].search(cls) and r["caption"].search(caption) for r in cfg["rules"])
+    print(f"class_regex   matches against: {cls}")
+    print(f"caption_regex matches against: {caption}")
+    print("dictation: " + ("on" if match else "off") + " in this window")
+
+
+COMMANDS = {"": daemon, "learn": learn, "window": window}
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command not in COMMANDS or len(sys.argv) > 2:
+        sys.exit("usage: voxtype-mouse [learn | window]")
+    COMMANDS[command]()
