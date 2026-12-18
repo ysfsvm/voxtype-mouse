@@ -243,14 +243,9 @@ def load_config():
 
 def voxtype(action, args=()):
     try:
-        # Use the exact binary the running daemon was started from: /usr/bin/voxtype
-        # may point at a different build variant (voxtype-bin ships several).
-        pid = subprocess.run(
-            ["systemctl", "--user", "show", "voxtype.service", "-p", "MainPID", "--value"],
-            capture_output=True, text=True, timeout=3,
-        ).stdout.strip()
-        exe = os.readlink(f"/proc/{pid}/exe") if pid not in ("", "0") else "voxtype"
-        subprocess.run([exe, "record", action, *args], timeout=3, check=True)
+        # It only signals the voxtype daemon; a short timeout keeps a hung call
+        # from holding the main loop (and a grabbed mouse) for long.
+        subprocess.run(["voxtype", "record", action, *args], timeout=1, check=True)
         return True
     except (OSError, subprocess.SubprocessError) as exc:
         notify("Voxtype command failed", f"voxtype record {action}: {exc}")

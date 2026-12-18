@@ -47,9 +47,10 @@ popen = subprocess.Popen
 voxtype_broken = [False]
 real_run = subprocess.run  # for the test's own child processes
 def fake_run(cmd, **kw):
-    if "record" in cmd: calls.append(" ".join(cmd[cmd.index("record") + 1:]))
-    if "record" in cmd and voxtype_broken[0]: raise subprocess.CalledProcessError(1, cmd)
-    return subprocess.CompletedProcess(cmd, 0, stdout="0")  # "0" = no voxtype service pid
+    assert cmd[:2] == ["voxtype", "record"], cmd
+    calls.append(" ".join(cmd[2:]))
+    if voxtype_broken[0]: raise subprocess.CalledProcessError(1, cmd)
+    return subprocess.CompletedProcess(cmd, 0)
 subprocess.run = fake_run
 
 for var in ("HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK"):  # main run is KDE, wherever we build
