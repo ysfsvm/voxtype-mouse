@@ -18,7 +18,9 @@ loads its KWin script itself. On Hyprland/Sway the service must see the
 compositor's environment variable (`HYPRLAND_INSTANCE_SIGNATURE` /
 `SWAYSOCK`); uwsm does this itself, otherwise run
 `systemctl --user import-environment HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK`
-at compositor startup. By default the two side buttons (back/forward)
+and then `systemctl --user start voxtype-mouse` at compositor startup
+(without uwsm `graphical-session.target` is never reached, so the service
+doesn't start by itself). By default the two side buttons (back/forward)
 dictate.
 
 ## Settings
@@ -95,6 +97,9 @@ kwin.js ──D-Bus──▶ voxtype-mouse ◀──evdev (read-only)── mous
   i3 IPC (`window` events).
 - **Permissions:** the package installs a udev rule that lets the seat user
   read mouse (not keyboard) event devices.
+- **Rules are not a security boundary:** a web page or a remote shell can
+  change a window title too, and any program in the session can trigger
+  dictation over D-Bus. Rules are only a convenience.
 
 ## Troubleshooting
 

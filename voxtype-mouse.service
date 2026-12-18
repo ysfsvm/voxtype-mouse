@@ -4,7 +4,8 @@ After=graphical-session.target voxtype.service
 PartOf=graphical-session.target
 
 [Service]
-ExecStart=/usr/bin/python3 -u /usr/bin/voxtype-mouse
+ExecStart=/usr/bin/voxtype-mouse
+Environment=PYTHONUNBUFFERED=1
 Restart=always
 RestartSec=5
 
