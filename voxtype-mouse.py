@@ -137,7 +137,7 @@ def follow_sway(path):
     sock.connect(path)
     send(4)  # GET_TREE
     use(focused(receive()[1]) or {})
-    send(2, b'["window"]')  # SUBSCRIBE
+    send(2, b'["window", "workspace"]')  # SUBSCRIBE
     receive()
 
     def on_event(_fd, _condition):
@@ -146,8 +146,13 @@ def follow_sway(path):
         except (ConnectionError, OSError):  # compositor gone: exit, systemd restarts us
             loop.quit()
             return False
-        if msg_type == 0x80000003 and event.get("change") in ("focus", "title") and event["container"].get("focused"):
-            use(event["container"])
+        if msg_type == 0x80000003 and event["container"].get("focused"):
+            if event.get("change") in ("focus", "title"):
+                use(event["container"])
+            elif event.get("change") == "close":  # a window that gets the focus next says so
+                use({})
+        elif msg_type == 0x80000000 and event.get("change") == "focus":  # an empty workspace sends nothing else
+            use({})
         return True
 
     GLib.io_add_watch(sock.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, on_event)

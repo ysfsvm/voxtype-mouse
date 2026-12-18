@@ -178,16 +178,23 @@ def sway():
         (event, "focus", True, {"app_id": "org.kde.konsole", "name": "b : opencode — Konsole"}),
         (event, "title", False, {"app_id": "firefox", "name": "background tab"}),       # unfocused: ignored
         (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),
+        (event, "close", True, {"app_id": "org.kde.konsole", "name": "b : opencode — Konsole"}),
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                    # focused window closed
+        (event, "focus", True, {"app_id": "org.kde.konsole", "name": "a : claude — Konsole"}),
+        (lambda: msg(conns[0], 0x80000000, {"change": "focus", "current": {"name": "9"}}),),
+        (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                    # empty workspace
         (lambda: conns[0].close(),),                                            # compositor gone: daemon exits
     ]
 
 if len(sys.argv) > 2:  # child run: one compositor backend
     config()
-    run_steps({"hyprland": hyprland, "sway": sway}[sys.argv[2]]())
+    backend = sys.argv[2]
+    run_steps({"hyprland": hyprland, "sway": sway}[backend]())
     GLib.timeout_add(8000, lambda: os.kill(os.getpid(), signal.SIGTERM) and False)  # safety net
     sys.argv = [sys.argv[1]]
     exec(compile(daemon_source(sys.argv[0]), sys.argv[0], "exec"), {"__name__": "__main__"})
     got, want = " ".join(calls), "start --auto-submit --profile code stop | | start --auto-submit --profile code stop |"
+    want += " | |" * (backend == "sway")
     print("got: ", got); print("want:", want)
     sys.exit(got != want)
 
