@@ -46,6 +46,14 @@ press; no restart needed.
 If the settings file is broken or a voxtype command fails, a desktop
 notification appears (the same settings error is shown once).
 
+## Tray icon
+
+The icon shows the state (listening / recording / paused). From its menu:
+pause/resume (middle click does it too), **learn a button** (click, then
+press the mouse button; it is added to the settings and a notification
+appears) and **edit settings**. If you don't want it, set `tray = false` and
+restart the service.
+
 ## Commands
 
 ```bash

@@ -45,6 +45,9 @@ mice = {}  # device path -> InputDevice
 grabbed = set()  # paths of mice grabbed to swallow buttons (rules with swallow = true)
 virtual = {}  # device path -> UInput clone that forwards a grabbed mouse's other events
 _grab_failed = set()  # paths already notified about, so a failure is shown once
+paused = False  # set from the tray menu: buttons and shortcuts are ignored
+learning = None  # GLib timeout id while the tray waits for a button to learn
+tray = None  # the tray icon, when enabled
 _config_cache = (None, None, None)  # (path, mtime, parsed config)
 _config_error = None  # last config error shown, so it is notified once
 _notification_id = 0  # reuse one desktop notification instead of stacking them
@@ -63,8 +66,9 @@ class ActiveWindow(dbus.service.Object):
     def Toggle(self):
         """`voxtype-mouse toggle`, e.g. bound to a KDE keyboard shortcut."""
         cfg = load_config()
-        if cfg:
+        if cfg and not paused:
             trigger(("shortcut", "toggle"), {"mode": "toggle", "args": []}, cfg)
+        refresh_tray()
 
 
 def set_active(cls, caption):
@@ -211,7 +215,10 @@ def parse_config(data):
     if not isinstance(delay, int) or delay < 0:
         raise ValueError(f"release_delay_ms must be a whole number >= 0, got {delay!r}")
     mouse = re.compile(data.get("mouse", ""), re.I)
-    return {"buttons": buttons, "rules": rules, "delay": delay, "mouse": mouse}
+    show_tray = data.get("tray", True)
+    if not isinstance(show_tray, bool):
+        raise TypeError(f"tray must be true or false, got {show_tray!r}")
+    return {"buttons": buttons, "rules": rules, "delay": delay, "mouse": mouse, "tray": show_tray}
 
 
 def load_config():
@@ -255,12 +262,22 @@ def stop_now():
         GLib.source_remove(pending_stop)
         pending_stop = None
     voxtype("stop")
+    refresh_tray()
     return False  # also used as a one-shot GLib timeout callback
 
 
 def on_press(dev, code):
+    global learning
+    if learning is not None and code not in (ecodes.BTN_LEFT, ecodes.BTN_RIGHT):
+        GLib.source_remove(learning)
+        learning = None
+        try:
+            notify("Learn a button", add_button(code))
+        except ValueError as exc:
+            notify("Learn a button", str(exc))
+        return
     cfg = load_config()
-    if cfg and code in cfg["buttons"] and cfg["mouse"].search(dev.name):
+    if cfg and not paused and code in cfg["buttons"] and cfg["mouse"].search(dev.name):
         trigger((dev.path, code), cfg["buttons"][code], cfg)
 
 
@@ -311,7 +328,7 @@ def update_grabs():
     """
     cfg = load_config()
     cls, caption = active
-    want = bool(cfg) and any(
+    want = not paused and bool(cfg) and any(
         r["swallow"] and r["class"].search(cls) and r["caption"].search(caption) for r in cfg["rules"]
     )
     for path, dev in list(mice.items()):
@@ -338,6 +355,213 @@ def update_grabs():
                 notify("Cannot swallow mouse buttons", f"{dev.name}: {exc}")
 
 
+def tray_state():
+    if paused:
+        return "paused"
+    return "recording" if session or pending_stop is not None else "listening"
+
+
+def tray_summary():
+    state = tray_state()
+    if state == "listening":
+        return f"Listening to {len(mice)} " + ("mouse" if len(mice) == 1 else "mice")
+    return state.capitalize()
+
+
+def refresh_tray():
+    if tray:
+        tray.refresh()
+
+
+def menu_clicked(item):
+    global paused, learning
+    if item == 3:
+        paused = not paused
+        update_grabs()  # paused: release swallow grabs
+    elif item == 4:
+        if learning is not None:
+            GLib.source_remove(learning)
+
+        def give_up():
+            global learning
+            learning = None
+            notify("Learn a button", "No button pressed")
+            return False
+
+        learning = GLib.timeout_add_seconds(15, give_up)
+        notify("Learn a button", "Press the mouse button to use for dictation (not left/right) within 15 s")
+    elif item == 5:
+        ensure_user_config()
+        app = Gio.AppInfo.get_default_for_type("application/toml", False) or Gio.AppInfo.get_default_for_type(
+            "text/plain", False
+        )
+        try:
+            app.launch([Gio.File.new_for_path(USER_CONFIG)], None)
+        except (AttributeError, GLib.Error) as exc:  # AttributeError: no text editor registered
+            notify("Cannot open settings", f"{USER_CONFIG}: {exc}")
+    refresh_tray()
+
+
+class TrayMenu(dbus.service.Object):
+    """The tray icon's menu, over the com.canonical.dbusmenu protocol."""
+
+    def __init__(self, bus_name):
+        super().__init__(bus_name, "/MenuBar")
+        self.revision = 1
+
+    @staticmethod
+    def items():
+        return [
+            (1, {"label": tray_summary(), "enabled": False}),
+            (2, {"type": "separator"}),
+            (3, {"label": "Resume" if paused else "Pause"}),
+            (4, {"label": "Learn a button…"}),
+            (5, {"label": "Edit settings"}),
+        ]
+
+    @staticmethod
+    def node(item, props, children=()):
+        return dbus.Struct(
+            (dbus.Int32(item), dbus.Dictionary(props, signature="sv"), dbus.Array(children, signature="v")),
+            signature="ia{sv}av",
+        )
+
+    def changed(self):
+        self.revision += 1
+        self.LayoutUpdated(dbus.UInt32(self.revision), dbus.Int32(0))
+
+    @dbus.service.method("com.canonical.dbusmenu", in_signature="iias", out_signature="u(ia{sv}av)")
+    def GetLayout(self, parent, depth, names):
+        children = [self.node(i, p) for i, p in self.items()]
+        return dbus.UInt32(self.revision), self.node(0, {"children-display": "submenu"}, children)
+
+    @dbus.service.method("com.canonical.dbusmenu", in_signature="aias", out_signature="a(ia{sv})")
+    def GetGroupProperties(self, ids, names):
+        return [
+            dbus.Struct((dbus.Int32(i), dbus.Dictionary(p, signature="sv")), signature="ia{sv}")
+            for i, p in self.items()
+            if not ids or i in ids
+        ]
+
+    @dbus.service.method("com.canonical.dbusmenu", in_signature="is", out_signature="v")
+    def GetProperty(self, item, name):
+        return dict(self.items())[item][name]
+
+    @dbus.service.method("com.canonical.dbusmenu", in_signature="isvu")
+    def Event(self, item, event, data, timestamp):
+        if event == "clicked":
+            GLib.idle_add(lambda: menu_clicked(int(item)) and False)  # reply first, then act
+
+    @dbus.service.method("com.canonical.dbusmenu", in_signature="a(isvu)", out_signature="ai")
+    def EventGroup(self, events):
+        for event in events:
+            self.Event(*event)
+        return dbus.Array([], signature="i")
+
+    @dbus.service.method("com.canonical.dbusmenu", in_signature="i", out_signature="b")
+    def AboutToShow(self, item):
+        return False
+
+    @dbus.service.method("com.canonical.dbusmenu", in_signature="ai", out_signature="aiai")
+    def AboutToShowGroup(self, ids):
+        return dbus.Array([], signature="i"), dbus.Array([], signature="i")
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
+    def Get(self, interface, prop):
+        return self.GetAll(interface)[prop]
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        return {"Version": dbus.UInt32(3), "TextDirection": "ltr", "Status": "normal",
+                "IconThemePath": dbus.Array([], signature="s")}
+
+    @dbus.service.signal("com.canonical.dbusmenu", signature="ui")
+    def LayoutUpdated(self, revision, parent):
+        pass
+
+
+class Tray(dbus.service.Object):
+    """System tray icon over the StatusNotifierItem protocol (KDE, waybar, ...)."""
+
+    ICONS = {"listening": "audio-input-microphone", "recording": "media-record", "paused": "microphone-sensitivity-muted"}
+
+    def __init__(self, bus_name):
+        super().__init__(bus_name, "/StatusNotifierItem")
+        self.menu = TrayMenu(bus_name)
+        self.shown = None
+
+    def props(self):
+        state = tray_state()
+        icon = self.ICONS[state]
+        return {
+            "Category": "ApplicationStatus", "Id": NAME, "Title": NAME,
+            "Status": "NeedsAttention" if state == "recording" else "Active",
+            "IconName": icon, "AttentionIconName": icon, "OverlayIconName": "",
+            "ToolTip": dbus.Struct(("", dbus.Array([], signature="(iiay)"), NAME, tray_summary()), signature="sa(iiay)ss"),
+            "ItemIsMenu": True, "Menu": dbus.ObjectPath("/MenuBar"), "WindowId": dbus.Int32(0),
+        }
+
+    def refresh(self):
+        shown = (tray_state(), len(mice))
+        if shown != self.shown:
+            self.shown = shown
+            self.NewIcon()
+            self.NewAttentionIcon()
+            self.NewToolTip()
+            self.NewStatus(self.props()["Status"])
+            self.menu.changed()
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="ss", out_signature="v")
+    def Get(self, interface, prop):
+        return self.props()[prop]
+
+    @dbus.service.method(dbus.PROPERTIES_IFACE, in_signature="s", out_signature="a{sv}")
+    def GetAll(self, interface):
+        return self.props()
+
+    @dbus.service.method("org.kde.StatusNotifierItem", in_signature="ii")
+    def Activate(self, x, y):
+        pass  # ItemIsMenu: a click opens the menu
+
+    @dbus.service.method("org.kde.StatusNotifierItem", in_signature="ii")
+    def ContextMenu(self, x, y):
+        pass
+
+    @dbus.service.method("org.kde.StatusNotifierItem", in_signature="ii")
+    def SecondaryActivate(self, x, y):
+        GLib.idle_add(lambda: menu_clicked(3) and False)  # middle click: pause/resume
+
+    @dbus.service.method("org.kde.StatusNotifierItem", in_signature="is")
+    def Scroll(self, delta, orientation):
+        pass
+
+    @dbus.service.signal("org.kde.StatusNotifierItem")
+    def NewIcon(self):
+        pass
+
+    @dbus.service.signal("org.kde.StatusNotifierItem")
+    def NewAttentionIcon(self):
+        pass
+
+    @dbus.service.signal("org.kde.StatusNotifierItem")
+    def NewToolTip(self):
+        pass
+
+    @dbus.service.signal("org.kde.StatusNotifierItem", signature="s")
+    def NewStatus(self, status):
+        pass
+
+
+def register_tray(owner):
+    """Runs now and whenever the panel's tray host (re)starts."""
+    if owner:
+        watcher = bus.get_object("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher")
+        watcher.RegisterStatusNotifierItem(
+            "org.voxtype.ActiveWindow", dbus_interface="org.kde.StatusNotifierWatcher",
+            reply_handler=lambda: None, error_handler=lambda exc: print(f"tray registration failed: {exc}"),
+        )
+
+
 def find_mice(paths=None):
     """Readable mice, masked so reads return button events only."""
     for path in evdev.list_devices() if paths is None else paths:
@@ -359,6 +583,7 @@ def add_mouse(dev):
     mice[dev.path] = dev
     print(f"listening to {dev.name} ({dev.path})")
     update_grabs()
+    refresh_tray()
 
 
 def on_device_node(_monitor, file, _other, event):
@@ -387,6 +612,7 @@ def on_input(_fd, _condition, dev):
         if session and session["key"][0] == dev.path:  # don't leave its recording running
             session = None
             stop_now()
+        refresh_tray()
         return False
     out = virtual[dev.path] if dev.path in grabbed else None
     cfg = load_config() if out else None
@@ -398,6 +624,7 @@ def on_input(_fd, _condition, dev):
         if out and not (ev.type == ecodes.EV_KEY and cfg and ev.code in cfg["buttons"]):
             out.write_event(ev)  # everything but the dictation buttons reaches the desktop
     update_grabs()  # finish a switch that waited for buttons to be released
+    refresh_tray()
     return True
 
 
@@ -405,9 +632,13 @@ def daemon():
     global bus, loop
     dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
+    global tray
     bus_name = dbus.service.BusName("org.voxtype.ActiveWindow", bus)
     ActiveWindow(bus_name, "/ActiveWindow")
     loop = GLib.MainLoop()
+    if (load_config() or {}).get("tray", True):  # read at startup only
+        tray = Tray(bus_name)
+        bus.watch_name_owner("org.kde.StatusNotifierWatcher", register_tray)
     monitor = Gio.File.new_for_path(INPUT_DIR).monitor_directory(Gio.FileMonitorFlags.NONE, None)
     monitor.connect("changed", on_device_node)
     for dev in find_mice():
@@ -450,18 +681,29 @@ def learn():
             for ev in dev.read():
                 if ev.type == ecodes.EV_KEY and ev.value == 1 and ev.code not in (ecodes.BTN_LEFT, ecodes.BTN_RIGHT):
                     code, mouse = ev.code, dev.name
-    name = ecodes.BTN.get(code) or ecodes.KEY.get(code)
-    name = name[0] if isinstance(name, list) else name  # some codes have aliases
-    print(f"{name} on {mouse}")
+    print(f"pressed on {mouse}")
+    try:
+        print(add_button(code))
+    except ValueError as exc:
+        sys.exit(str(exc))
+
+
+def ensure_user_config():
     if not os.path.exists(USER_CONFIG):
         os.makedirs(os.path.dirname(USER_CONFIG), exist_ok=True)
         shutil.copyfile(f"{DATA}/config.toml", USER_CONFIG)
+
+
+def add_button(code):
+    """Append a [[button]] for this evdev code to the user's config; returns a message."""
+    name = ecodes.BTN.get(code) or ecodes.KEY.get(code)
+    name = name[0] if isinstance(name, list) else name  # some codes have aliases
+    ensure_user_config()
     cfg = load_config()
     if cfg is None:
-        sys.exit(f"fix {USER_CONFIG} first")
+        raise ValueError(f"fix {USER_CONFIG} first")
     if code in cfg["buttons"]:
-        print(f"already in {USER_CONFIG}")
-        return
+        return f"{name} is already in {USER_CONFIG}"
     with open(USER_CONFIG, "rb") as f:
         before = f.read()
     with open(USER_CONFIG, "ab") as f:
@@ -469,8 +711,8 @@ def learn():
     if load_config() is None:  # never leave a broken config behind
         with open(USER_CONFIG, "wb") as f:
             f.write(before)
-        sys.exit("could not add the button; config restored")
-    print(f"added to {USER_CONFIG}")
+        raise ValueError(f"could not add {name}; config restored")
+    return f"{name} added to {USER_CONFIG}"
 
 
 def toggle():

@@ -5,7 +5,7 @@
 import json, os, signal, socket, struct, subprocess, sys, tempfile, threading
 import evdev, fcntl
 from evdev import ecodes as e
-from gi.repository import GLib
+from gi.repository import Gio, GLib
 
 
 class FakeMouse:  # pipe-backed: real event nodes can't be injected into
@@ -101,8 +101,22 @@ def serve_notifications():  # stand-in desktop notification server on the privat
         @dbus.service.method("org.freedesktop.Notifications", in_signature="susssasa{sv}i", out_signature="u")
         def Notify(self, app, replaces, icon, summary, body, actions, hints, timeout):
             notified.append(f"{summary} (replaces {int(replaces)})"); return 7
+    class Watcher(dbus.service.Object):  # stand-in panel tray host
+        @dbus.service.method("org.kde.StatusNotifierWatcher", in_signature="s")
+        def RegisterStatusNotifierItem(self, service): registered.append(str(service))
     bus = dbus.SessionBus()
-    serve_notifications.keep = (dbus.service.BusName("org.freedesktop.Notifications", bus), Server(bus, "/org/freedesktop/Notifications"))
+    serve_notifications.keep = (dbus.service.BusName("org.freedesktop.Notifications", bus), Server(bus, "/org/freedesktop/Notifications"),
+                                dbus.service.BusName("org.kde.StatusNotifierWatcher", bus), Watcher(bus, "/StatusNotifierWatcher"))
+registered, tray_reads, launched, learned_config = [], [], [], []
+def tray_get(prop):  # what the panel would read
+    tray_reads.append(popen(["busctl", "--user", "get-property", "org.voxtype.ActiveWindow", "/StatusNotifierItem",
+                             "org.kde.StatusNotifierItem", prop], stdout=subprocess.PIPE, text=True))
+def menu_click(item):  # what the panel sends when a menu entry is clicked
+    popen(["busctl", "--user", "call", "org.voxtype.ActiveWindow", "/MenuBar", "com.canonical.dbusmenu", "Event", "isvu", str(item), "clicked", "s", "", "0"])
+class FakeApp:  # "Edit settings" must not open a real editor
+    def launch(self, files, context): launched.append(files[0].get_path()); return True
+Gio.AppInfo.get_default_for_type = staticmethod(lambda mime, local: FakeApp() if mime == "text/plain" else None)
+wait = [(lambda: None,)] * 3
 def broken(flag): voxtype_broken[0] = flag
 window_out = []
 def run_toggle():  # the real CLI, as a KDE shortcut would run it
@@ -192,6 +206,14 @@ steps = [
     (key, e.BTN_EXTRA, 0), (mark,),                                 # still must stop
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # non-target window: nothing
     (update, "proj : opencode — Konsole", "org.kde.konsole"),
+    (tray_get, "IconName"), (lambda: None,),
+    (key, e.BTN_SIDE, 1), (tray_get, "IconName"), (lambda: None,), (key, e.BTN_SIDE, 0), (mark,),  # recording icon
+    (menu_click, 3), *wait, (tray_get, "IconName"), (lambda: None,),  # Pause
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),                     # paused: nothing
+    (menu_click, 3), *wait,                                                  # Resume
+    (menu_click, 4), *wait, (key, e.BTN_TASK, 1), (key, e.BTN_TASK, 0), (mark,),  # Learn: added, not dictated
+    (lambda: learned_config.append(open(f"{config_home}/voxtype-mouse/config.toml").read()),),
+    (menu_click, 5), *wait,                                                  # Edit settings
     (config, None, "logitech"),
     (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # other mouse only: nothing
     (config, "[[button]]\nbutton = 'BTN_NOPE'\n[[rule]]\n"),
@@ -224,15 +246,22 @@ src = daemon_source(sys.argv[0])
 exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
 want = ("start --auto-submit --profile code stop | start --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
-        "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
+        "start --profile code stop | | start --auto-submit --profile code stop | | | | | start --profile code | stop | start --profile code stop start --profile code | stop | "
         "grab start --auto-submit stop | ungrab | start --auto-submit --profile code | "
         "start --auto-submit --profile code stop | start --auto-submit --profile code stop")
 print("got: ", got); print("want:", want)
 ok = got == want
 print("notified:", notified)
+icons = [p.communicate(timeout=5)[0].strip() for p in tray_reads]
+print("tray:", registered, icons, launched)
+ok &= registered == ["org.voxtype.ActiveWindow"]
+ok &= icons == ['s "audio-input-microphone"', 's "media-record"', 's "microphone-sensitivity-muted"']
+ok &= launched == [f"{config_home}/voxtype-mouse/config.toml"]
+ok &= learned_config[0].rstrip().endswith('[[button]]\nbutton = "BTN_TASK"')
 print("forwarded:", forwarded)
 ok &= forwarded == [(e.BTN_LEFT, 1), (e.BTN_LEFT, 0)] * 2
-ok &= notified == ["Config error, dictation is off (replaces 0)", "Voxtype command failed (replaces 7)"]
+ok &= notified == ["Learn a button (replaces 0)", "Learn a button (replaces 7)",
+                   "Config error, dictation is off (replaces 7)", "Voxtype command failed (replaces 7)"]
 
 out = window_out[0].communicate(timeout=10)[0]
 print(out.strip())

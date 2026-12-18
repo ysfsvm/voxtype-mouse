@@ -10,6 +10,10 @@
 # words are not cut off.
 release_delay_ms = 0
 
+# Tray icon with status, pause/resume, "learn a button" and "edit settings".
+# Read at startup: restart voxtype-mouse after changing it.
+tray = true
+
 # Buttons that dictate. `button` is the evdev name; run `voxtype-mouse learn`
 # and press a button to find it (and add it here).
 #   mode = "hold"    hold to record, release to transcribe (default)
