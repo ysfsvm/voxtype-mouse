@@ -1,59 +1,96 @@
 # Usage: dbus-run-session python3 test.py voxtype-mouse.py
-# Runs the daemon unmodified on a private session bus, with a fake mouse and
-# with voxtype calls recorded instead of executed.
-import os, signal, subprocess, sys
+# Runs the daemon unmodified on a private session bus, with a fake mouse, a
+# scratch config and voxtype calls recorded instead of executed.
+import os, signal, subprocess, sys, tempfile
 import evdev, fcntl
 from evdev import ecodes as e
 from gi.repository import GLib
 
 
 class FakeMouse:  # pipe-backed: real event nodes can't be injected into
-    name = path = "fake"
+    name = "Fake Mouse"
+    path = "/dev/input/fake"
     def __init__(self): self.fd, self.w = os.pipe(); self.q = []
-    def capabilities(self): return {e.EV_KEY: [e.BTN_LEFT, e.BTN_SIDE, e.BTN_EXTRA]}
+    def capabilities(self): return {e.EV_KEY: [e.BTN_LEFT, e.BTN_MIDDLE, e.BTN_SIDE, e.BTN_EXTRA]}
     def read(self):
         os.read(self.fd, 64); q, self.q = self.q, []; return q
 
 fake = FakeMouse()
-evdev.list_devices = lambda: ["fake"]
+evdev.list_devices = lambda: [fake.path]
 evdev.InputDevice = lambda _path: fake
 fcntl.ioctl = lambda *a: 0  # a pipe has no EVIOCSMASK
 calls = []
 popen = subprocess.Popen
 def fake_run(cmd, **kw):
-    if "record" in cmd: calls.append(cmd[-1])
+    if "record" in cmd: calls.append(" ".join(cmd[cmd.index("record") + 1:]))
     return subprocess.CompletedProcess(cmd, 0, stdout="0")  # "0" = no voxtype service pid
 subprocess.run = fake_run
+
+config_home = tempfile.mkdtemp()
+os.environ["XDG_CONFIG_HOME"] = config_home
+os.makedirs(f"{config_home}/voxtype-mouse")
+BASE = '''
+mouse = "{mouse}"
+release_delay_ms = {delay}
+[[button]]
+button = "BTN_SIDE"
+args = ["--auto-submit"]
+[[button]]
+button = "BTN_EXTRA"
+[[button]]
+button = "BTN_MIDDLE"
+mode = "toggle"
+[[rule]]
+class_regex = "konsole"
+caption_regex = "claude|opencode"
+args = ["--profile", "code"]
+'''
+def config(text=None, mouse="fake", delay=0):
+    path = f"{config_home}/voxtype-mouse/config.toml"
+    with open(path, "w") as f:
+        f.write(text if text is not None else BASE.format(mouse=mouse, delay=delay))
+    os.utime(path, ns=(0, GLib.get_real_time() * 1000))  # distinct mtime even within one tick
 
 def update(caption, cls):
     popen(["busctl", "--user", "call", "org.voxtype.ActiveWindow", "/ActiveWindow", "org.voxtype.ActiveWindow", "Update", "ss", caption, cls])
 def key(code, v):
     fake.q.append(evdev.InputEvent(0, 0, e.EV_KEY, code, v)); os.write(fake.w, b"x")
-def at(ms, fn, *a):
-    GLib.timeout_add(ms, lambda: fn(*a) and False)
+def mark(): calls.append("|")
 
-at(200, update, "proj : claude — Konsole", "org.kde.konsole")
-at(500, key, e.BTN_SIDE, 1); at(600, key, e.BTN_EXTRA, 1)      # both held: one start
-at(700, key, e.BTN_SIDE, 0); at(800, key, e.BTN_EXTRA, 0)      # stop only on last release
-at(900, lambda: calls.append("|"))
-at(1000, update, "Mozilla Firefox", "firefox")
-at(1300, key, e.BTN_SIDE, 1); at(1400, key, e.BTN_SIDE, 0)     # non-target: nothing
-at(1450, key, e.BTN_LEFT, 1); at(1470, key, e.BTN_LEFT, 0)     # other button: nothing
-at(1500, lambda: calls.append("|"))
-at(1600, update, "proj : claude — Konsole", "org.kde.konsole")
-at(1900, key, e.BTN_EXTRA, 1)
-at(2000, update, "Mozilla Firefox", "firefox")                 # focus leaves mid-hold
-at(2300, key, e.BTN_EXTRA, 0)                                  # still must stop
-at(2400, lambda: calls.append("|"))
-at(2500, update, "proj : opencode — Konsole", "org.kde.konsole")
-at(2800, key, e.BTN_SIDE, 1)
-at(3000, os.kill, os.getpid(), signal.SIGTERM)                 # exit mid-hold: cleanup stop
+steps = [
+    (config,),
+    (update, "proj : claude — Konsole", "org.kde.konsole"),
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # hold: button + rule args
+    (key, e.BTN_LEFT, 1), (key, e.BTN_LEFT, 0), (mark,),            # unconfigured button: nothing
+    (key, e.BTN_MIDDLE, 1), (key, e.BTN_MIDDLE, 0),                 # toggle: release does nothing
+    (key, e.BTN_MIDDLE, 1), (key, e.BTN_MIDDLE, 0), (mark,),        # second click stops
+    (key, e.BTN_SIDE, 1), (key, e.BTN_EXTRA, 1),                    # other button mid-hold: cancel
+    (key, e.BTN_EXTRA, 0), (key, e.BTN_SIDE, 0), (mark,),           # releases afterwards: nothing
+    (key, e.BTN_EXTRA, 1),
+    (update, "Mozilla Firefox", "firefox"),                         # focus leaves mid-hold
+    (key, e.BTN_EXTRA, 0), (mark,),                                 # still must stop
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # non-target window: nothing
+    (update, "proj : opencode — Konsole", "org.kde.konsole"),
+    (config, None, "logitech"),
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # other mouse only: nothing
+    (config, "[[button]]\nbutton = 'BTN_NOPE'\n[[rule]]\n"),
+    (key, e.BTN_SIDE, 1), (key, e.BTN_SIDE, 0), (mark,),            # invalid config: nothing
+    (config, None, "fake", 400),
+    (key, e.BTN_EXTRA, 1), (key, e.BTN_EXTRA, 0), (mark,),          # delayed: no stop yet...
+    (lambda: None,), (lambda: None,), (lambda: None,), (lambda: None,), (mark,),  # ...stop after 400 ms
+    (key, e.BTN_EXTRA, 1), (key, e.BTN_EXTRA, 0),
+    (key, e.BTN_EXTRA, 1), (mark,),                                 # press during delay: stop first
+    (os.kill, os.getpid(), signal.SIGTERM),                         # exit mid-hold: cleanup stop
+]
+for i, (fn, *args) in enumerate(steps):
+    GLib.timeout_add(300 + i * 100, lambda fn=fn, args=args: fn(*args) and False)
 
-with open(sys.argv[1]) as f:
-    src = f.read().replace("/usr/share/voxtype-mouse", os.path.dirname(os.path.abspath(sys.argv[1])))
-os.environ["XDG_CONFIG_HOME"] = "/nonexistent"  # use the packaged rules.toml, not the user's
-exec(compile(src, sys.argv[1], "exec"), {"__name__": "__main__"})
+sys.argv = [sys.argv[1]]
+with open(sys.argv[0]) as f:
+    src = f.read().replace("/usr/share/voxtype-mouse", os.path.dirname(os.path.abspath(sys.argv[0])))
+exec(compile(src, sys.argv[0], "exec"), {"__name__": "__main__"})
 got = " ".join(calls)
-want = "start stop | | start stop | start stop"
+want = ("start --auto-submit --profile code stop | | start --profile code stop | start --auto-submit --profile code cancel | "
+        "start --profile code stop | | | | start --profile code | stop | start --profile code stop start --profile code | stop")
 print("got: ", got); print("want:", want)
 sys.exit(got != want)

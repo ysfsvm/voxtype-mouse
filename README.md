@@ -1,9 +1,9 @@
 # voxtype-mouse
 
-Hold a mouse side button → speak → release: dictation with
+Hold a mouse button → speak → release: dictation with
 [Voxtype](https://voxtype.io). It only triggers in the windows you choose (by
-default Claude Code / OpenCode terminals); everywhere else the side buttons
-stay plain back/forward. Made for KDE Plasma 6 (Wayland).
+default Claude Code / OpenCode terminals); everywhere else the buttons keep
+their normal function. Made for KDE Plasma 6 (Wayland).
 
 ## Install
 
@@ -12,15 +12,28 @@ makepkg -si
 systemctl --user enable --now voxtype-mouse
 ```
 
-Nothing else to set up: mice with side buttons are found automatically and
-the service loads its KWin script itself.
+Nothing else to set up: mice are found automatically and the service loads
+its KWin script itself. By default the two side buttons (back/forward)
+dictate.
 
-## Target windows
+## Settings
 
-The default rules are in `/usr/share/voxtype-mouse/rules.toml`. To change
-them, copy it to `~/.config/voxtype-mouse/rules.toml`. In each rule both
-`class_regex` (KWin resourceClass) AND `caption_regex` (window title) must
-match. The file is re-read on every button press; no restart needed.
+The default settings are in `/usr/share/voxtype-mouse/config.toml`, where
+every option is explained. To change them, copy it to
+`~/.config/voxtype-mouse/config.toml`. The file is re-read on every button
+press; no restart needed.
+
+- **`[[button]]`:** which buttons dictate (`BTN_SIDE`, `BTN_MIDDLE`…),
+  `mode = "hold"` (hold down) or `"toggle"` (click to start, click to stop),
+  and extra arguments for voxtype (`args = ["--auto-submit"]`).
+- **`[[rule]]`:** in which windows: `class_regex` (KWin resourceClass) AND
+  `caption_regex` (title) must match; optional `args`
+  (e.g. `["--profile", "code"]`).
+- **`mouse`:** only read mice whose name matches.
+- **`release_delay_ms`:** keep recording this long after the release (if the
+  last words get cut off).
+- **Cancel:** pressing another configured button while recording throws the
+  recording away.
 
 ## How it works
 

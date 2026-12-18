@@ -1,10 +1,11 @@
 #!/usr/bin/python3
-"""Hold a mouse side button to dictate with Voxtype, only in chosen windows.
+"""Mouse buttons as push-to-talk for Voxtype, only in chosen windows.
 
-Mice are listened to passively (no grab), so the buttons keep their normal
-back/forward function and pointer feel is untouched. In a window matching
-rules.toml: press -> `voxtype record start`, release -> `voxtype record stop`.
-The focused window is reported over D-Bus by kwin.js, which we load into KWin.
+Mice are listened to passively (no grab), so buttons keep their normal
+function and pointer feel is untouched. In a window matching config.toml,
+a configured button runs `voxtype record start` and, on release (or second
+click in toggle mode), `voxtype record stop`. The focused window is reported
+over D-Bus by kwin.js, which we load into KWin.
 """
 import ctypes
 import fcntl
@@ -25,13 +26,14 @@ from gi.repository import GLib, GLibUnix
 
 NAME = "voxtype-mouse"
 DATA = "/usr/share/voxtype-mouse"
-USER_RULES = os.path.join(GLib.get_user_config_dir(), NAME, "rules.toml")
-SIDE_BUTTONS = {ecodes.BTN_SIDE, ecodes.BTN_EXTRA}
+USER_CONFIG = os.path.join(GLib.get_user_config_dir(), NAME, "config.toml")
 EVIOCSMASK = 0x40104593  # _IOW('E', 0x93, struct input_mask), linux/input.h
 
 active = ("", "")  # (resourceClass, caption) of the focused window
-held = set()  # (device path, button) currently held for dictation
+session = None  # {"key": (device path, code), "mode": "hold"|"toggle"} while recording
+pending_stop = None  # GLib source id of a delayed `record stop`
 mice = []
+_config_cache = (None, None, None)  # (path, mtime, parsed config)
 
 
 class ActiveWindow(dbus.service.Object):
@@ -54,22 +56,54 @@ def load_kwin_script(owner):
         kwin.start()
 
 
-def is_target():
-    cls, caption = active
-    path = USER_RULES if os.path.exists(USER_RULES) else f"{DATA}/rules.toml"
+def parse_config(data):
+    """Validate config.toml contents; raises ValueError/KeyError/TypeError/re.error."""
+    def str_list(v):
+        if not (isinstance(v, list) and all(isinstance(a, str) for a in v)):
+            raise TypeError(f"args must be a list of strings, got {v!r}")
+        return v
+
+    buttons = {}
+    for b in data["button"]:
+        code = ecodes.ecodes.get(b["button"])
+        if code is None:
+            raise ValueError(f"unknown button {b['button']!r}")
+        mode = b.get("mode", "hold")
+        if mode not in ("hold", "toggle"):
+            raise ValueError(f"mode must be hold or toggle, got {mode!r}")
+        buttons[code] = {"mode": mode, "args": str_list(b.get("args", []))}
+    rules = [
+        {
+            "class": re.compile(r["class_regex"], re.I),
+            "caption": re.compile(r["caption_regex"], re.I),
+            "args": str_list(r.get("args", [])),
+        }
+        for r in data["rule"]
+    ]
+    delay = data.get("release_delay_ms", 0)
+    if not isinstance(delay, int) or delay < 0:
+        raise ValueError(f"release_delay_ms must be a whole number >= 0, got {delay!r}")
+    mouse = re.compile(data.get("mouse", ""), re.I)
+    return {"buttons": buttons, "rules": rules, "delay": delay, "mouse": mouse}
+
+
+def load_config():
+    """Current config, re-parsed only when the file changes; None if it is invalid."""
+    global _config_cache
+    path = USER_CONFIG if os.path.exists(USER_CONFIG) else f"{DATA}/config.toml"
     try:
-        with open(path, "rb") as f:  # re-read each press: edits apply live
-            rules = tomllib.load(f)["rule"]
-        return any(
-            re.search(r["class_regex"], cls, re.I) and re.search(r["caption_regex"], caption, re.I)
-            for r in rules
-        )
+        mtime = os.stat(path).st_mtime_ns
+        if _config_cache[:2] != (path, mtime):
+            with open(path, "rb") as f:
+                _config_cache = (path, mtime, parse_config(tomllib.load(f)))
+        return _config_cache[2]
     except (OSError, KeyError, TypeError, ValueError, re.error) as exc:
         print(f"{path}: {exc!r}")
-        return False
+        _config_cache = (None, None, None)
+        return None
 
 
-def voxtype(action):
+def voxtype(action, args=()):
     try:
         # Use the exact binary the running daemon was started from: /usr/bin/voxtype
         # may point at a different build variant (voxtype-bin ships several).
@@ -78,9 +112,53 @@ def voxtype(action):
             capture_output=True, text=True, timeout=3,
         ).stdout.strip()
         exe = os.readlink(f"/proc/{pid}/exe") if pid not in ("", "0") else "voxtype"
-        subprocess.run([exe, "record", action], timeout=3, check=True)
+        subprocess.run([exe, "record", action, *args], timeout=3, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"voxtype record {action}: {exc}")
+
+
+def stop_now():
+    global pending_stop
+    if pending_stop is not None:
+        GLib.source_remove(pending_stop)
+        pending_stop = None
+    voxtype("stop")
+    return False  # also used as a one-shot GLib timeout callback
+
+
+def on_press(dev, code):
+    global session
+    cfg = load_config()
+    if not cfg or code not in cfg["buttons"] or not cfg["mouse"].search(dev.name):
+        return
+    if pending_stop is not None:  # finish the previous dictation before anything else
+        stop_now()
+    key = (dev.path, code)
+    if session:
+        if key == session["key"]:  # toggle mode: second click
+            stop_now()
+        else:  # another dictation button while recording: discard
+            voxtype("cancel")
+        session = None
+        return
+    cls, caption = active
+    rule = next((r for r in cfg["rules"] if r["class"].search(cls) and r["caption"].search(caption)), None)
+    if rule:
+        button = cfg["buttons"][code]
+        voxtype("start", button["args"] + rule["args"])
+        session = {"key": key, "mode": button["mode"]}
+
+
+def on_release(dev, code):
+    global session, pending_stop
+    if session and session["key"] == (dev.path, code) and session["mode"] == "hold":
+        session = None
+        cfg = load_config()
+        delay = cfg["delay"] if cfg else 0
+        if delay:
+            pending_stop = GLib.timeout_add(delay, stop_now)
+        else:
+            stop_now()
 
 
 def open_mice():
@@ -89,13 +167,13 @@ def open_mice():
             dev = evdev.InputDevice(path)
         except OSError:  # not ours to read (keyboards etc.)
             continue
-        if not SIDE_BUTTONS & set(dev.capabilities().get(ecodes.EV_KEY, [])):
-            dev.close()
+        if ecodes.BTN_LEFT not in dev.capabilities().get(ecodes.EV_KEY, []):
+            dev.close()  # only mice: never read a keyboard's keystrokes
             continue
         # Have the kernel drop motion/wheel/scancode events for this reader only,
         # so we wake on button clicks instead of ~1000x/s while the mouse moves.
         no_codes = ctypes.create_string_buffer(8)
-        for ev_type in (ecodes.EV_REL, ecodes.EV_MSC):
+        for ev_type in (ecodes.EV_REL, ecodes.EV_ABS, ecodes.EV_MSC):
             mask = struct.pack("IIQ", ev_type, len(no_codes), ctypes.addressof(no_codes))
             fcntl.ioctl(dev.fd, EVIOCSMASK, mask)
         GLib.io_add_watch(dev.fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_input, dev)
@@ -110,17 +188,10 @@ def on_input(_fd, _condition, dev):
         loop.quit()
         return False
     for ev in events:
-        if ev.type != ecodes.EV_KEY or ev.code not in SIDE_BUTTONS:
-            continue
-        key = (dev.path, ev.code)
-        if ev.value == 1 and is_target():
-            if not held:
-                voxtype("start")
-            held.add(key)
-        elif ev.value == 0 and key in held:
-            held.discard(key)
-            if not held:
-                voxtype("stop")
+        if ev.type == ecodes.EV_KEY and ev.value == 1:
+            on_press(dev, ev.code)
+        elif ev.type == ecodes.EV_KEY and ev.value == 0:
+            on_release(dev, ev.code)
     return True
 
 
@@ -133,12 +204,12 @@ open_mice()
 if not mice:
     # shortcut: mice plugged in later are only found by a restart (systemd retries
     # every 5 s while there is none); add udev monitoring if hotplug ever matters.
-    sys.exit("no readable mouse with side buttons found")
+    sys.exit("no readable mouse found")
 bus.watch_name_owner("org.kde.KWin", load_kwin_script)
 GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
 loop.run()
-if held:  # don't leave a recording running if we exit mid-hold
-    voxtype("stop")
+if session or pending_stop is not None:  # don't leave a recording running
+    stop_now()
 try:
     kwin_scripting().unloadScript(NAME)
 except dbus.DBusException:  # KWin already gone at logout

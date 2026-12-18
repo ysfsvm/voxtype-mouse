@@ -1,0 +1,46 @@
+# voxtype-mouse configuration.
+# To customise, copy this file to ~/.config/voxtype-mouse/config.toml.
+# It is re-read on every button press; no restart needed.
+
+# Only listen to mice whose name matches this regex (case-insensitive).
+# `voxtype-mouse` logs the names it finds at startup. Default: every mouse.
+# mouse = "Logitech"
+
+# Keep recording this long after a hold-button is released, so the last
+# words are not cut off.
+release_delay_ms = 0
+
+# Buttons that dictate. `button` is the evdev name; run `voxtype-mouse learn`
+# and press a button to find it (and add it here).
+#   mode = "hold"    hold to record, release to transcribe (default)
+#   mode = "toggle"  click to start, click again to transcribe
+#   args = [...]     extra arguments for `voxtype record start`,
+#                    e.g. ["--auto-submit"] or ["--profile", "code"]
+# While recording, pressing any other button listed here cancels the dictation.
+
+[[button]]
+button = "BTN_SIDE"
+
+[[button]]
+button = "BTN_EXTRA"
+
+# Windows where the buttons dictate. A rule matches when class_regex (KWin
+# resourceClass) AND caption_regex (window title) both match,
+# case-insensitively. `voxtype-mouse window` shows both for the focused window.
+# Optional `args` are added after the button's args.
+
+[[rule]]
+class_regex = "konsole|kitty|alacritty|foot|wezterm|ghostty|terminal|xterm|tilix|terminator|yakuake"
+caption_regex = "claude|opencode"
+
+# Everywhere in VS Code, with a vocabulary profile:
+# [[rule]]
+# class_regex = "^code$"
+# caption_regex = ""
+# args = ["--profile", "code"]
+
+# Browser tabs titled "Claude" (the page will also navigate back/forward,
+# because the button is not swallowed):
+# [[rule]]
+# class_regex = "^(firefox|chromium|chrome)$"
+# caption_regex = "claude"

@@ -1,4 +1,4 @@
 post_install() {
     echo ":: Enable for your user:  systemctl --user enable --now voxtype-mouse"
-    echo ":: Target windows: copy /usr/share/voxtype-mouse/rules.toml to ~/.config/voxtype-mouse/ and edit"
+    echo ":: Settings: copy /usr/share/voxtype-mouse/config.toml to ~/.config/voxtype-mouse/ and edit"
 }
